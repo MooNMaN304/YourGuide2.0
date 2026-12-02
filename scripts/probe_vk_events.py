@@ -99,6 +99,13 @@ def main() -> int:
                 )
                 print(f"  ! LLM: {exc}", flush=True)
                 continue
+            except Exception as exc:  # noqa: BLE001 — один пост не должен ронять разведку
+                _append_record(
+                    {"key": key, "group": group, "post_id": item.external_id,
+                     "error": f"{type(exc).__name__}: {exc}"[:300]}
+                )
+                print(f"  ! ОШИБКА: {type(exc).__name__}: {exc}", flush=True)
+                continue
 
             ev = result.event
             _append_record(

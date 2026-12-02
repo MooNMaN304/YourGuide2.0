@@ -105,25 +105,45 @@ class LLMClient:
                 response.raise_for_status()
                 data = response.json()
 
-                content = data["choices"][0]["message"]["content"]
-                parsed = schema.model_validate(json.loads(content))
-
+                choice = data["choices"][0]
+                content = choice["message"]["content"]
                 usage = data.get("usage", {})
                 cost = estimate_cost(
                     model,
                     usage.get("prompt_tokens", 0),
                     usage.get("completion_tokens", 0),
                 )
-                logger.debug(
-                    "LLM %s: %d+%d токенов, $%s",
+                logger.info(
+                    "LLM %s: %d+%d токенов, $%s | finish=%s | ответ: %s",
                     model,
                     usage.get("prompt_tokens", 0),
                     usage.get("completion_tokens", 0),
                     cost,
+                    choice.get("finish_reason"),
+                    (content or "")[:500],
                 )
+
+                # Пустой content — модель съела лимит на reasoning или оборвалась.
+                # Это не ответ: json.loads(None) уронил бы весь цикл, а не один пост.
+                if not content:
+                    raise ValueError(f"пустой ответ модели (finish={choice.get('finish_reason')})")
+
+                raw = json.loads(content)
+
+                # Проверка смысловой целостности: is_event=true обязан прийти
+                # с непустым event. Валидный по типам ответ с event=null —
+                # это не «не событие», а потерянное событие. Ретрай дешевле.
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("is_event") is True
+                    and not raw.get("event")
+                ):
+                    raise ValueError("is_event=true при пустом event")
+
+                parsed = schema.model_validate(raw)
                 return parsed, cost
 
-            except (ValidationError, json.JSONDecodeError, KeyError) as exc:
+            except (ValidationError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
                 # Модель ответила не по схеме — ретраим, иногда с первого раза не выходит
                 last_error = exc
                 logger.warning("Попытка %d/%d: ответ не по схеме: %s", attempt, max_retries, exc)
