@@ -82,7 +82,11 @@ def test_fetch_skips_empty_and_marks_image_only():
     assert "clip" not in str(poster_post.payload["images"])
 
 
-def test_fetch_without_token_raises():
+def test_fetch_without_token_raises(monkeypatch):
+    """Токен не должен подтягиваться из .env: локальный .env у каждого свой."""
+    import src.collectors.vk as vk_module
+
+    monkeypatch.setattr(vk_module.settings, "VK_SERVICE_TOKEN", "")
     collector = VKCollector(limit=5, token="")
     with pytest.raises(CollectorError, match="VK_SERVICE_TOKEN"):
         collector.fetch(_source())

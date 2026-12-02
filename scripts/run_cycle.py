@@ -104,8 +104,16 @@ def main() -> int:
                 item.cost_usd = cost
 
                 if not result.is_event or not result.event:
-                    item.status = RawItemStatus.SKIPPED
-                    item.error = "LLM: не событие"
+                    # is_event=true без event — модель пообещала событие и не дала
+                    # полей. Это не «не событие», это поломка схемы: такой пост
+                    # нельзя выбрасывать молча, иначе теряются настоящие афиши.
+                    if result.is_event:
+                        item.status = RawItemStatus.FAILED
+                        item.error = "LLM: is_event=true, но event пустой (рассогласование схемы)"
+                        logger.warning("Схема: %s — событие без полей", item.id)
+                    else:
+                        item.status = RawItemStatus.SKIPPED
+                        item.error = "LLM: не событие"
                     continue
 
                 ev = result.event

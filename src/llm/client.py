@@ -66,8 +66,22 @@ class LLMClient:
         if not self.api_key:
             raise LLMError("OPENROUTER_API_KEY не задан — заполни .env")
 
-        model = model or settings.LLM_MODEL_CHEAP
+        model = model or settings.extractor_model
         last_error: Exception | None = None
+
+        # JSON Schema из pydantic — чтобы модель физически не могла вернуть
+        # плоскую структуру без вложенного event. С голым json_object она
+        # возвращает {"is_event": true, "title": ...}, схема валит такое,
+        # и настоящие события теряются.
+        json_schema = schema.model_json_schema()
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema.__name__,
+                "schema": json_schema,
+                "strict": True,
+            },
+        }
 
         for attempt in range(1, max_retries + 1):
             try:
@@ -84,7 +98,7 @@ class LLMClient:
                             {"role": "system", "content": system},
                             {"role": "user", "content": user},
                         ],
-                        "response_format": {"type": "json_object"},
+                        "response_format": response_format,
                     },
                     timeout=90.0,
                 )
