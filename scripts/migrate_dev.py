@@ -1,0 +1,45 @@
+"""Одна минимальная миграция для SQLite-разработки: venue.vk_screen_name/tg_username.
+
+create_all не умеет ALTER — новые колонки на существующей БД добавляем вручную.
+В Postgres это сделает alembic; здесь — только dev-база.
+
+    python -m scripts.migrate_dev
+"""
+
+import sys
+
+from sqlalchemy import inspect, text
+
+from src.db.session import engine
+from src.logger import get_logger, setup_logging
+
+logger = get_logger(__name__)
+
+
+def add_column_if_missing(table: str, column: str, ddl: str) -> None:
+    insp = inspect(engine)
+    existing = {c["name"] for c in insp.get_columns(table)}
+    if column in existing:
+        logger.info("%s.%s уже есть", table, column)
+        return
+    with engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+    logger.info("%s.%s добавлена", table, column)
+
+
+def main() -> int:
+    setup_logging()
+    tables = inspect(engine).get_table_names()
+    if "venue" not in tables:
+        logger.info("таблицы venue ещё нет — create_all создаст её целиком")
+
+    add_column_if_missing("venue", "vk_screen_name", "VARCHAR(100)")
+    add_column_if_missing("venue", "tg_username", "VARCHAR(100)")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_venue_vk_screen_name ON venue (vk_screen_name)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_venue_tg_username ON venue (tg_username)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

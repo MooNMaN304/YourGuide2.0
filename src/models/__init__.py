@@ -1,0 +1,23 @@
+"""Модели данных YourGuide 2.0.
+
+Импорт всех моделей в одном месте нужен для Alembic: он должен видеть
+полный метадата-граф, иначе автогенерация миграций пропустит таблицы.
+"""
+
+from src.models.category import Category
+from src.models.event import Event, EventStatus
+from src.models.raw_item import RawItem, RawItemStatus
+from src.models.source import Source, SourceHealth, SourceKind
+from src.models.venue import Venue
+
+__all__ = [
+    "Category",
+    "Event",
+    "EventStatus",
+    "RawItem",
+    "RawItemStatus",
+    "Source",
+    "SourceHealth",
+    "SourceKind",
+    "Venue",
+]
