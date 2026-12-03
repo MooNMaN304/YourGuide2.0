@@ -43,7 +43,10 @@ def store_collected(db: Session, source: Source, items: list[CollectedItem]) -> 
                 content_hash=content_hash,
                 raw_text=item.text,
                 raw_html=item.html,
-                raw_payload=item.payload,
+                # url поста коллектор отдаёт отдельно от payload — кладём внутрь,
+                # чтобы он сохранился вместе с сырьём и был доступен при записи
+                # события (из vk.py приходят owner_id/метрики, но не ссылка).
+                raw_payload={**(item.payload or {}), "url": item.url},
                 published_at=item.published_at,
                 fetched_at=datetime.now(UTC),
                 status=RawItemStatus.NEW,

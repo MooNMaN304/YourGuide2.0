@@ -54,6 +54,7 @@ def store_event(
     raw_item: RawItem,
     event: ExtractedEvent,
     source_screen_name: str | None = None,
+    source_url: str | None = None,
     city: str = "Липецк",
     review_threshold: float = 0.7,
 ) -> tuple[Event, bool]:
@@ -76,6 +77,18 @@ def store_event(
             return existing, False
 
     venue = find_venue(db, venue_name, city=city)
+    if venue is None:
+        # Модель назвала место так, что в справочнике его нет («у нас в баре»).
+        # Событие из поста Синицы всё равно происходит в Синице.
+        venue = find_venue(
+            db,
+            resolve_venue_name(
+                None,
+                venue_by_source=venue_by_source(db),
+                source_screen_name=source_screen_name,
+            ),
+            city=city,
+        )
     # Дата события = дата поста почти наверняка означает подмену published_at.
     # Не отбрасываем событие, но показываем человеку.
     suspicious_date = starts_at_is_suspicious(event.starts_at, raw_item.published_at)
@@ -95,8 +108,11 @@ def store_event(
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
         price_note=event.price_note,
+        # URL поста: из ответа модели, иначе из сырья (store_collected кладёт
+        # item.url в raw_payload — сам VK API ссылку не отдаёт).
         source_url=event.source_url
-        or (raw_item.raw_payload.get("url") if raw_item.raw_payload else None),
+        or (raw_item.raw_payload.get("url") if raw_item.raw_payload else None)
+        or source_url,
         confidence=event.confidence,
         # Нет даты — событие нельзя проверить по календарю, покажем человеку.
         # Подозрительная дата — тоже: вероятно, это дата публикации.

@@ -122,6 +122,24 @@ class TestStoreEventDedup:
         )
         assert event.venue_id == venue.id
 
+    def test_venue_falls_back_to_source_venue(self, db, venue):
+        """Модель назвала место вне справочника — venue берём из источника."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(venue="в нашем баре на втором этаже"),
+            source_screen_name="v_megapolis",
+        )
+        assert event.venue_id == venue.id
+
+    def test_source_url_taken_from_raw_payload(self, db, venue):
+        """Ссылка на пост сохраняется в событие — без неё пост не показать."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(), source_screen_name="v_megapolis"
+        )
+        assert event.source_url == "https://vk.com/wall-1_1"
+
     def test_date_equal_to_post_date_goes_to_review(self, db, venue):
         """Дата события = дата поста — вероятно подмена published_at, нужна проверка."""
         item = make_raw_item(db)
