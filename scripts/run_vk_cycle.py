@@ -24,10 +24,11 @@ from src.db.session import engine, session_scope
 from src.health.tracker import record_failure, record_success
 from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
-from src.models import RawItem, RawItemStatus, Source, SourceKind, Venue
+from src.models import RawItem, RawItemStatus, Source, SourceActivity, SourceKind, Venue
 from src.pipeline.dedup import titles_similar
 from src.pipeline.extract import extract_with_fallback
 from src.pipeline.prefilter import prefilter
+from src.pipeline.source_rules import assess_source, should_skip_post
 from src.pipeline.store import store_collected
 from src.pipeline.store_event import store_event
 
@@ -40,19 +41,33 @@ def ensure_vk_sources(db) -> int:
     Справочник venue — единственный источник правды: добавляешь заведение
     в venues_data.py и seed, источник появляется сам. Один Source на сообщество:
     BOCCA/NAMI/BECKY делят radio_bnb, парки делят parki48lip.
+
+    Важно: источник, помеченный мёртвым (DEAD) и выключенный, НЕ пересоздаётся
+    и не включается обратно. Иначе каждый прогон заново оплачивал бы
+    заброшенные паблики. Вернуть вручную: audit_sources --revive <screen_name>.
     """
     created = 0
+    revived_blocked = 0
     seen: set[str] = set()
     venues = db.scalars(select(Venue).where(Venue.vk_screen_name.is_not(None))).all()
-    existing = set(
-        db.scalars(select(Source.external_id).where(Source.kind == SourceKind.VK)).all()
-    )
+    existing = {
+        s.external_id: s
+        for s in db.scalars(select(Source).where(Source.kind == SourceKind.VK)).all()
+    }
 
     for venue in venues:
         screen = venue.vk_screen_name
-        if not screen or screen in seen or screen in existing:
+        if not screen or screen in seen:
             continue
         seen.add(screen)
+
+        known = existing.get(screen)
+        if known is not None:
+            # Мёртвый источник не трогаем: он выключен осознанно
+            if known.activity in (SourceActivity.DEAD, SourceActivity.STALE) or not known.is_active:
+                revived_blocked += 1
+            continue
+
         db.add(
             Source(
                 kind=SourceKind.VK,
@@ -60,11 +75,15 @@ def ensure_vk_sources(db) -> int:
                 external_id=screen,
                 url=f"https://vk.com/{screen}",
                 poll_interval_min=60,
+                # Новые источники стартуют unknown: живость определит аудит
+                activity=SourceActivity.UNKNOWN,
             )
         )
         created += 1
     db.flush()
-    logger.info("VK-источников создано: %d", created)
+    logger.info(
+        "VK-источников создано: %d (пропущено выключенных: %d)", created, revived_blocked
+    )
     return created
 
 
@@ -85,6 +104,20 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         return stats
 
     stats["fetched"] = len(items)
+
+    # Обновляем живость по факту: самый свежий пост и решение active/stale/dead.
+    # Пустая выборка при живом источнике — тоже сигнал (пишут реже окна).
+    newest = max((i.published_at for i in items if i.published_at), default=None)
+    if newest is not None:
+        source.last_post_at = newest
+        verdict = assess_source(newest)
+        source.activity = SourceActivity(verdict.activity)
+        source.reviewed = False
+        if verdict.activity == "dead":
+            source.is_active = False
+            source.blocked_reason = verdict.reason
+            logger.warning("%s: помечен мёртвым — %s", source.name, verdict.reason)
+
     stats["new"] = store_collected(db, source, items)
     if stats["new"] == 0:
         return stats
@@ -100,6 +133,14 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         if not verdict.keep:
             item.status = RawItemStatus.SKIPPED
             item.error = f"префильтр: {verdict.reason}"
+            stats["skipped"] += 1
+            continue
+
+        # Бесплатная проверка на свежесть, длину и заглушки — до оплаты LLM
+        rule = should_skip_post(published_at=item.published_at, text=item.raw_text)
+        if not rule.keep:
+            item.status = RawItemStatus.SKIPPED
+            item.error = f"правила: {rule.reason}"
             stats["skipped"] += 1
             continue
 
@@ -202,13 +243,23 @@ def main() -> int:
         with session_scope() as db:
             ensure_vk_sources(db)
 
-            query = select(Source).where(Source.kind == SourceKind.VK, Source.is_active.is_(True))
+            query = select(Source).where(Source.kind == SourceKind.VK)
             if args.only:
                 query = query.where(Source.external_id == args.only)
             sources = db.scalars(query.order_by(Source.name)).all()
 
-            logger.info("Обрабатываю источников: %d", len(sources))
-            for source in sources:
+            # Только живые: активные, с постами внутри окна, не заблокированные.
+            # Это фильтр до оплаты — мёртвые паблики не стоят ни рубля.
+            usable = [s for s in sources if args.only or s.is_usable]
+            skipped = len(sources) - len(usable)
+            logger.info(
+                "Источников всего: %d, в работе: %d, пропущено (мёртвые/выключенные): %d",
+                len(sources), len(usable), skipped,
+            )
+            if skipped and not args.only:
+                logger.info("Проверь список: python -m scripts.audit_sources --report")
+
+            for source in usable:
                 logger.info("=== %s", source.name)
                 stats = process_source(db, source, client, args.limit)
                 for key in total:

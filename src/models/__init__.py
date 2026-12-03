@@ -7,8 +7,9 @@
 from src.models.category import Category
 from src.models.event import Event, EventStatus
 from src.models.event_source import EventSource
+from src.models.post import Post, PostStatus
 from src.models.raw_item import RawItem, RawItemStatus
-from src.models.source import Source, SourceHealth, SourceKind
+from src.models.source import Source, SourceActivity, SourceHealth, SourceKind
 from src.models.venue import Venue
 
 __all__ = [
@@ -16,9 +17,12 @@ __all__ = [
     "Event",
     "EventSource",
     "EventStatus",
+    "Post",
+    "PostStatus",
     "RawItem",
     "RawItemStatus",
     "Source",
+    "SourceActivity",
     "SourceHealth",
     "SourceKind",
     "Venue",

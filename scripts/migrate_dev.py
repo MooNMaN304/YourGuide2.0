@@ -38,6 +38,15 @@ def main() -> int:
     with engine.begin() as conn:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_venue_vk_screen_name ON venue (vk_screen_name)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_venue_tg_username ON venue (tg_username)"))
+
+    # ── Живость источников (правила фильтрации до LLM) ────────
+    # Дефолт — имя члена Enum (SQLAlchemy хранит имена, не значения)
+    add_column_if_missing("source", "activity", "VARCHAR(10) NOT NULL DEFAULT 'UNKNOWN'")
+    add_column_if_missing("source", "last_post_at", "DATETIME")
+    add_column_if_missing("source", "blocked_reason", "VARCHAR(500)")
+    add_column_if_missing("source", "reviewed", "BOOLEAN NOT NULL DEFAULT 0")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_source_activity ON source (activity)"))
     return 0
 
 

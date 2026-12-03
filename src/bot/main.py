@@ -1,0 +1,259 @@
+"""Бот-редактор: очередь событий на утверждение.
+
+Логика Этапа 2 из PROJECT.md: агент готовит, человек подтверждает
+необратимое. Бот присылает по одному событию с кнопками, а не пачкой:
+одно решение — действие, без разбора списка.
+
+Почему не FSM с состояниями: очередь хранится в БД (статус Post), а не
+в памяти. Перезапуск бота не теряет прогресс и не дублирует сообщения —
+это важнее, чем удобство состояний.
+
+Запуск:
+    python -m src.bot.main
+"""
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import func, select
+
+from src.config import settings
+from src.db.base import Base
+from src.db.session import engine, session_scope
+from src.logger import get_logger, setup_logging
+from src.models import Event, EventStatus, Post, PostStatus
+from src.publishing.render import render_event, render_queue_item
+from src.publishing.tg import PublishError, publish_text
+
+logger = get_logger(__name__)
+
+dp = Dispatcher()
+
+# Сколько событий показывать в «пакете» и в сводке
+QUEUE_PREVIEW = 10
+
+
+# ── Клавиатуры ─────────────────────────────────────────────────
+def decision_keyboard(event_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Опубликовать", callback_data=f"pub:{event_id}"),
+                InlineKeyboardButton(text="⏭ Скип", callback_data=f"skip:{event_id}"),
+            ],
+            [
+                InlineKeyboardButton(text="✏️ Правка", callback_data=f"edit:{event_id}"),
+                InlineKeyboardButton(text="🔗 Источник", callback_data=f"src:{event_id}"),
+            ],
+        ]
+    )
+
+
+def next_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="➡️ Следующее", callback_data="next")]]
+    )
+
+
+# ── Выборка из БД ──────────────────────────────────────────────
+def pending_events(limit: int = QUEUE_PREVIEW) -> list[Event]:
+    """События, ждущие решения: черновики с датой в будущем, ближайшие первыми."""
+    with session_scope() as db:
+        return list(
+            db.scalars(
+                select(Event)
+                .where(Event.status == EventStatus.DRAFT)
+                .order_by(Event.starts_at.is_(None), Event.starts_at)
+                .limit(limit)
+            ).all()
+        )
+
+
+def count_pending() -> int:
+    with session_scope() as db:
+        return db.scalar(
+            select(func.count()).select_from(Event).where(Event.status == EventStatus.DRAFT)
+        ) or 0
+
+
+def daily_cost() -> float:
+    """Сколько потрачено на ИИ за последние сутки — по полю cost_usd."""
+    from datetime import UTC, datetime, timedelta
+
+    from src.models import RawItem
+
+    since = datetime.now(UTC) - timedelta(days=1)
+    with session_scope() as db:
+        total = db.scalar(
+            select(func.coalesce(func.sum(RawItem.cost_usd), 0)).where(
+                RawItem.fetched_at >= since
+            )
+        )
+    return float(total or 0)
+
+
+# ── Обработчики ────────────────────────────────────────────────
+@dp.message(Command("start"))
+async def cmd_start(message: Message) -> None:
+    await message.answer(
+        "YourGuide 2.0 — Афиша Липецка.\n\n"
+        "/queue — события на утверждение\n"
+        "/stats — что в базе и сколько потрачено\n\n"
+        "Решение по каждому событию: опубликовать / правка / скип."
+    )
+
+
+@dp.message(Command("stats"))
+async def cmd_stats(message: Message) -> None:
+    with session_scope() as db:
+        counts = dict(
+            db.execute(select(Event.status, func.count()).group_by(Event.status)).all()
+        )
+    parts = [f"В базе: {sum(counts.values())} событий"]
+    for status in (EventStatus.DRAFT, EventStatus.APPROVED, EventStatus.PUBLISHED,
+                   EventStatus.EXPIRED):
+        if counts.get(status):
+            parts.append(f"  {status.value}: {counts[status]}")
+    parts.append(f"\nПотрачено на ИИ за сутки: ${daily_cost():.4f}")
+    await message.answer("\n".join(parts))
+
+
+@dp.message(Command("queue"))
+async def cmd_queue(message: Message) -> None:
+    await send_next(message.chat.id)
+
+
+@dp.callback_query(F.data == "next")
+async def on_next(callback: CallbackQuery) -> None:
+    await callback.answer()
+    await send_next(callback.message.chat.id, edit_message_id=callback.message.message_id)
+
+
+async def send_next(chat_id: int, *, edit_message_id: int | None = None) -> None:
+    """Показать ближайшее событие, ждущее решения."""
+    events = pending_events(limit=QUEUE_PREVIEW)
+    if not events:
+        text = "Очередь пуста. Все события обработаны."
+        if edit_message_id:
+            await dp.bot.edit_message_text(text, chat_id=chat_id, message_id=edit_message_id)
+        else:
+            await dp.bot.send_message(chat_id, text)
+        return
+
+    event = events[0]
+    total = count_pending()
+    text = render_queue_item(event, 1, total)
+    keyboard = decision_keyboard(str(event.id))
+
+    if edit_message_id:
+        await dp.bot.edit_message_text(
+            text, chat_id=chat_id, message_id=edit_message_id, reply_markup=keyboard
+        )
+    else:
+        await dp.bot.send_message(chat_id, text, reply_markup=keyboard)
+
+
+@dp.callback_query(F.data.startswith("src:"))
+async def on_source(callback: CallbackQuery) -> None:
+    event_id = callback.data.split(":", 1)[1]
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        url = event.source_url if event else None
+    await callback.answer()
+    await callback.message.answer(url or "Ссылка на источник не сохранена")
+
+
+@dp.callback_query(F.data.startswith("skip:"))
+async def on_skip(callback: CallbackQuery) -> None:
+    event_id = callback.data.split(":", 1)[1]
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        if event:
+            event.status = EventStatus.REJECTED
+    await callback.answer("Пропущено")
+    await send_next(callback.message.chat.id, edit_message_id=callback.message.message_id)
+
+
+@dp.callback_query(F.data.startswith("pub:"))
+async def on_publish(callback: CallbackQuery) -> None:
+    event_id = callback.data.split(":", 1)[1]
+
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        if event is None:
+            await callback.answer("Событие не найдено", show_alert=True)
+            return
+        text = render_event(event)
+        image = event.image_url
+        title = event.title
+
+    try:
+        message_id = publish_text(text, image_url=image)
+    except PublishError as exc:
+        await callback.answer(f"Ошибка публикации: {exc}", show_alert=True)
+        logger.error("Публикация %s не удалась: %s", event_id, exc)
+        return
+
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        event.status = EventStatus.PUBLISHED
+        from datetime import UTC, datetime
+
+        event.published_at = datetime.now(UTC)
+        db.add(
+            Post(
+                event_id=event.id,
+                text=text,
+                image_url=image,
+                status=PostStatus.PUBLISHED,
+                created_by="human",
+                external_post_id=str(message_id),
+                published_at=event.published_at,
+            )
+        )
+
+    await callback.answer("Опубликовано")
+    logger.info("Событие %r опубликовано (msg %s)", title, message_id)
+    await send_next(callback.message.chat.id, edit_message_id=callback.message.message_id)
+
+
+@dp.callback_query(F.data.startswith("edit:"))
+async def on_edit(callback: CallbackQuery) -> None:
+    await callback.answer("Правка появится в следующей версии", show_alert=True)
+
+
+@dp.message()
+async def fallback(message: Message) -> None:
+    await message.answer("Не понял. /queue — очередь, /stats — статистика.")
+
+
+async def main() -> None:
+    setup_logging()
+    Base.metadata.create_all(engine)
+
+    if not settings.BOT_TOKEN:
+        logger.error("BOT_TOKEN не задан в .env")
+        return
+    if not settings.ADMIN_CHAT_ID:
+        logger.error("ADMIN_CHAT_ID не задан в .env")
+        return
+
+    bot = Bot(token=settings.BOT_TOKEN)
+    dp.bot = bot
+    me = await bot.get_me()
+    logger.info("Бот @%s запущен, админ %s", me.username, settings.ADMIN_CHAT_ID)
+
+    try:
+        await bot.send_message(
+            settings.ADMIN_CHAT_ID, "Бот-редактор запущен. /queue — очередь событий."
+        )
+    except Exception as exc:  # noqa: BLE001 — бот может стартовать без доступа к чату
+        logger.warning("Не смог написать админу при старте: %s", exc)
+
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    asyncio.run(main())

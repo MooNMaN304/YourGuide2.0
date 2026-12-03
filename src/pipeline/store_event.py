@@ -26,6 +26,11 @@ from src.schemas.extraction import ExtractedEvent
 
 logger = get_logger(__name__)
 
+# Насколько в прошлом начавшееся событие ещё имеет смысл показывать.
+# Афиша — про будущее: пост с прошедшим концертом не публикуется, но
+# и терять сырьё нельзя (raw_item остаётся, событие можно пересмотреть).
+PAST_EVENT_GRACE_HOURS = 6
+
 
 def venue_by_source(db: Session) -> dict[str, str]:
     """Карта vk_screen_name -> название заведения из справочника Venue."""
@@ -46,6 +51,19 @@ def find_venue(db: Session, name: str | None, city: str = "Липецк") -> Ven
         if candidate.name.casefold() in name.casefold():
             return candidate
     return None
+
+
+def _is_past(starts_at, now=None) -> bool:
+    """Событие уже прошло (с допуском на «сегодня вечером»)."""
+    if starts_at is None:
+        return False
+    from datetime import UTC, datetime, timedelta
+
+    now = now or datetime.now(UTC)
+    # starts_at из БД/модели может быть naive — трактуем как локальное время
+    if starts_at.tzinfo is None:
+        starts_at = starts_at.replace(tzinfo=now.tzinfo)
+    return starts_at < now - timedelta(hours=PAST_EVENT_GRACE_HOURS)
 
 
 def store_event(
@@ -121,7 +139,9 @@ def store_event(
             or event.starts_at is None
             or suspicious_date
         ),
-        status=EventStatus.DRAFT,
+        # Прошедшее событие в афишу не пойдёт: сразу expired, а не draft.
+        # Сырьё при этом сохраняется — raw_item и связь остаются.
+        status=EventStatus.EXPIRED if _is_past(event.starts_at) else EventStatus.DRAFT,
     )
     db.add(created)
     db.flush()

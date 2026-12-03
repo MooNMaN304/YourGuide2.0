@@ -82,6 +82,27 @@ def test_fetch_skips_empty_and_marks_image_only():
     assert "clip" not in str(poster_post.payload["images"])
 
 
+def test_fetch_drops_posts_older_than_max_age():
+    """Заброшенный паблик отдаёт посты годичной давности — их не оплачиваем."""
+    import time
+
+    old = int(time.time()) - 400 * 86400  # 400 дней назад
+    fresh = int(time.time()) - 2 * 86400  # два дня назад
+    posts = {
+        "items": [
+            {"id": 900, "owner_id": -1, "date": fresh, "text": "Свежий анонс концерта", "attachments": []},
+            {"id": 899, "owner_id": -1, "date": old, "text": "Старый пост 2025 года", "attachments": []},
+        ]
+    }
+    collector = VKCollector(limit=10, token="t", max_age_days=30)
+    collector._call = lambda method, params: posts  # noqa: SLF001 — подмена сети
+
+    items = collector.fetch(_source())
+
+    assert len(items) == 1
+    assert items[0].external_id == "900"
+
+
 def test_fetch_without_token_raises(monkeypatch):
     """Токен не должен подтягиваться из .env: локальный .env у каждого свой."""
     import src.collectors.vk as vk_module

@@ -8,7 +8,7 @@
 и уже отдаёт готовый список вложений — по нему определяем посты-афиши.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from dateutil import parser as date_parser
@@ -31,9 +31,13 @@ class VKCollector(Collector):
 
     #: Лимит сообществ/сообщений одного запроса (максимум VK — 100)
     def __init__(self, *, limit: int = 20, timeout: float = 30.0,
-                 token: str | None = None) -> None:
+                 token: str | None = None, max_age_days: int = 30) -> None:
         super().__init__(limit=limit, timeout=timeout)
         self.token = token or settings.VK_SERVICE_TOKEN
+        # Посты старше этого срока не отдаём дальше: живое сообщество пишет
+        # чаще, поэтому старьё в выборке означает заброшенный паблик.
+        # Экономит оплату LLM — в PROJECT.md это «фильтр до токенов».
+        self.max_age_days = max_age_days
 
     def fetch(self, source) -> list[CollectedItem]:
         """source.external_id — screen_name сообщества ('coffeeway') или club123."""
@@ -59,8 +63,20 @@ class VKCollector(Collector):
         )
         posts = data.get("items", [])
 
+        cutoff = datetime.now(UTC) - timedelta(days=self.max_age_days)
+        stale = 0
+
         items: list[CollectedItem] = []
         for post in posts:
+            published = (
+                datetime.fromtimestamp(post["date"], tz=UTC) if post.get("date") else None
+            )
+            # Старый пост не оплачиваем: афиша из него уже неактуальна,
+            # а в заброшенном паблике это единственное, что есть.
+            if published is not None and published < cutoff:
+                stale += 1
+                continue
+
             text = (post.get("text") or "").strip()
             images = self._image_urls(post)
 
@@ -73,9 +89,7 @@ class VKCollector(Collector):
                 CollectedItem(
                     text=text or "[пост без текста — только изображение]",
                     external_id=str(post.get("id")),
-                    published_at=datetime.fromtimestamp(post["date"], tz=UTC)
-                    if post.get("date")
-                    else None,
+                    published_at=published,
                     url=f"https://vk.com/wall{post.get('owner_id')}_{post.get('id')}",
                     payload={
                         "owner_id": post.get("owner_id"),
@@ -93,6 +107,11 @@ class VKCollector(Collector):
                 )
             )
 
+        if stale:
+            logger.info(
+                "%s: %d постов старше %d дней пропущено (сообщество заброшено?)",
+                source.name, stale, self.max_age_days,
+            )
         logger.info(
             "VK %s: получено %d записей (картинок-only: %d)",
             source.name,

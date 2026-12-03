@@ -34,6 +34,22 @@ class SourceHealth(str, enum.Enum):
     BROKEN = "broken"  # нет успеха > 24 часов или 3+ провала подряд
     SUSPECT = "suspect"  # отвечает успешно, но 0 записей при норме > 10
     BLOCKED = "blocked"  # капча / 403 / cloudflare
+    DEAD = "dead"  # сообщество заброшено: нет постов за N дней
+    UNKNOWN = "unknown"  # ещё не проверяли
+
+
+class SourceActivity(str, enum.Enum):
+    """Живо ли сообщество по факту постов, а не по ответу API.
+
+    Отдельно от health: health — «API отвечает», activity — «есть ли что
+    публиковать». Мёртвый паблик отвечает 200 и отдаёт посты 2020 года,
+    то есть по health он ok, а по смыслу — мусор.
+    """
+
+    ACTIVE = "active"  # есть посты внутри окна свежести
+    STALE = "stale"  # посты есть, но только старые — не берём
+    DEAD = "dead"  # вообще нет постов или всё сильно древнее
+    UNKNOWN = "unknown"  # ещё не проверяли
 
 
 class Source(Base, TimestampMixin):
@@ -70,9 +86,38 @@ class Source(Base, TimestampMixin):
     # Когда планировщик опрашивал источник в последний раз (любой исход)
     last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # ── Живость и блокировка ──────────────────────────────────
+    # activity — про смысл (есть ли свежие посты), health — про доступность.
+    activity: Mapped[SourceActivity] = mapped_column(
+        Enum(SourceActivity, name="source_activity"),
+        nullable=False,
+        default=SourceActivity.UNKNOWN,
+        index=True,
+    )
+    # Дата самого свежего поста, которую видел коллектор. Главный признак
+    # заброшенности: у мёртвого паблика она не двигается месяцами.
+    last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Почему источник не берём. Видно человеку при повторном добавлении.
+    blocked_reason: Mapped[str | None] = mapped_column(String(500))
+    # Проверено ли вручную: DEAD ставится автоматикой, но человек может
+    # подтвердить или опровергнуть. reviewed=False — «автомат, нужен взгляд».
+    reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
     raw_items: Mapped[list["RawItem"]] = relationship(  # noqa: F821
         back_populates="source", cascade="all, delete-orphan"
     )
 
+    @property
+    def is_usable(self) -> bool:
+        """Стоит ли вообще тратить на источник деньги и время."""
+        return (
+            self.is_active
+            and self.activity == SourceActivity.ACTIVE
+            and self.health != SourceHealth.BLOCKED
+        )
+
     def __repr__(self) -> str:
-        return f"<Source {self.kind.value}:{self.name} health={self.health.value}>"
+        return (
+            f"<Source {self.kind.value}:{self.name} "
+            f"health={self.health.value} activity={self.activity.value}>"
+        )

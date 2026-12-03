@@ -140,6 +140,29 @@ class TestStoreEventDedup:
         )
         assert event.source_url == "https://vk.com/wall-1_1"
 
+    def test_past_event_is_created_as_expired(self, db, venue):
+        """Прошедший концерт не должен висеть в очереди на публикацию."""
+        from src.models import EventStatus
+
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(when=datetime(2020, 1, 15, 20), conf=0.95),
+            source_screen_name="v_megapolis",
+        )
+        assert event.status == EventStatus.EXPIRED
+
+    def test_future_event_is_draft(self, db, venue):
+        from src.models import EventStatus
+
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(when=datetime(2030, 6, 1, 20), conf=0.95),
+            source_screen_name="v_megapolis",
+        )
+        assert event.status == EventStatus.DRAFT
+
     def test_date_equal_to_post_date_goes_to_review(self, db, venue):
         """Дата события = дата поста — вероятно подмена published_at, нужна проверка."""
         item = make_raw_item(db)

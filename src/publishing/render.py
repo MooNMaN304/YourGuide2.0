@@ -1,0 +1,86 @@
+"""Текст поста для события — единая точка рендера.
+
+Одна функция для бота, канала и (позже) сайта: если менять формат поста,
+менять здесь, а не в трёх местах.
+
+Правило из PROJECT.md: без эмодзи-мусора, без «Ждём вас!», без призывов.
+Дата — главное: читатель должен понять «когда» с первого взгляда.
+"""
+
+from datetime import datetime
+
+from src.models import Event
+
+# Русские месяцы в родительном падеже — для «3 декабря»
+_MONTHS = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
+def format_when(starts_at: datetime | None) -> str:
+    """'3 декабря, среда, 20:00' — или 'дата уточняется'."""
+    if starts_at is None:
+        return "дата уточняется"
+    day = f"{starts_at.day} {_MONTHS[starts_at.month - 1]}"
+    weekday = _WEEKDAYS[starts_at.weekday()]
+    # Полночь почти всегда означает «время не указано», а не «ровно в 00:00»
+    if starts_at.hour == 0 and starts_at.minute == 0:
+        return f"{day}, {weekday}"
+    return f"{day}, {weekday}, {starts_at:%H:%M}"
+
+
+def format_price(event: Event) -> str | None:
+    """'от 1200 ₽', '1200–2500 ₽', 'вход свободный'."""
+    if event.price_note:
+        return event.price_note
+    if event.price_min is not None and event.price_max is not None:
+        if event.price_min == event.price_max:
+            return f"{int(event.price_min)} ₽"
+        return f"{int(event.price_min)}–{int(event.price_max)} ₽"
+    if event.price_min is not None:
+        return f"от {int(event.price_min)} ₽"
+    return None
+
+
+def render_event(event: Event) -> str:
+    """Полный текст поста для одного события."""
+    lines = [event.title, ""]
+
+    when = format_when(event.starts_at)
+    lines.append(f"Когда: {when}")
+
+    if event.venue is not None:
+        place = event.venue.name
+        if event.venue.address:
+            place = f"{place}, {event.venue.address}"
+        lines.append(f"Где: {place}")
+    elif event.city:
+        lines.append(f"Где: {event.city}")
+
+    price = format_price(event)
+    if price:
+        lines.append(f"Цена: {price}")
+
+    if event.description:
+        lines.append("")
+        lines.append(event.description.strip())
+
+    if event.source_url:
+        lines.append("")
+        lines.append(f"Источник: {event.source_url}")
+
+    return "\n".join(lines).strip()
+
+
+def render_queue_item(event: Event, index: int, total: int) -> str:
+    """Текст карточки в боте: номер в очереди + предупреждения."""
+    parts = [f"[{index} из {total}]", "", render_event(event)]
+
+    if event.needs_review:
+        parts.append("")
+        parts.append("⚠️ На проверку: если что — правь перед публикацией")
+
+    return "\n".join(parts).strip()
