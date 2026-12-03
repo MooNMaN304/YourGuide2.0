@@ -47,3 +47,10 @@ class ExtractionResult(BaseModel):
 
     is_event: bool = Field(description="True, если текст описывает конкретное событие с датой")
     event: ExtractedEvent | None = None
+    # Короткое объяснение, почему текст не признан событием. Раньше объяснение
+    # было только внутри event, а при is_event=false объекта event нет —
+    # и отказы оставались без причины, что делало отладку источника слепой.
+    reason: str | None = Field(
+        default=None,
+        description="Если is_event=false — одной фразой, почему это не событие",
+    )

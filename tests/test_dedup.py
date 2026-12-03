@@ -1,0 +1,151 @@
+"""Кросс-дедупликация: ключ события и запись с склейкой.
+
+Главные гарантии, которые здесь закрепляются:
+1. Одно и то же событие из двух постов -> один Event + две связи event_sources.
+2. Разные даты одного названия («Выходные в баре» каждую неделю) -> два Event.
+3. Событие без даты не склеивается вслепую, а уходит на проверку.
+"""
+
+from datetime import datetime
+
+import pytest
+
+from src.models import Event, EventSource, RawItem, Source, SourceKind, Venue
+from src.pipeline.dedup import dedup_key, normalize_text, titles_similar
+from src.pipeline.store_event import store_event
+from src.schemas.extraction import ExtractedEvent
+
+
+def make_raw_item(db, screen_name: str = "v_megapolis") -> RawItem:
+    source = Source(kind=SourceKind.VK, name=screen_name, external_id=screen_name)
+    db.add(source)
+    db.flush()
+    item = RawItem(
+        source_id=source.id,
+        content_hash=f"hash-{screen_name}-{db.query(RawItem).count()}",
+        raw_text="текст поста",
+        raw_payload={"url": "https://vk.com/wall-1_1"},
+        # SQLite не умеет server_default now() — задаём явно, как это делает
+        # боевой код в store_collected()
+        fetched_at=datetime(2026, 12, 1, 12, 0),
+    )
+    db.add(item)
+    db.flush()
+    return item
+
+
+def make_event(title="Клубная ностальгия 2.0", when=datetime(2026, 12, 5, 20), conf=0.8, venue=None):
+    return ExtractedEvent(title=title, starts_at=when, confidence=conf, venue_name=venue)
+
+
+@pytest.fixture
+def venue(db):
+    v = Venue(name="КРК Мегаполис", city="Липецк", vk_screen_name="v_megapolis")
+    db.add(v)
+    db.flush()
+    return v
+
+
+class TestDedupKey:
+    def test_same_event_different_case_and_emoji(self):
+        a = dedup_key(title="Клубная ностальгия 2.0", starts_at=datetime(2026, 12, 5), venue_name="КРК Мегаполис")
+        b = dedup_key(title="КЛУБНАЯ НОСТАЛЬГИЯ 2.0 ✨", starts_at=datetime(2026, 12, 5, 23), venue_name="крк мегаполис")
+        assert a == b
+
+    def test_series_with_different_dates_differ(self):
+        a = dedup_key(title="Выходные в баре", starts_at=datetime(2026, 11, 27), venue_name="Синица")
+        b = dedup_key(title="Выходные в баре", starts_at=datetime(2026, 11, 14), venue_name="Синица")
+        assert a != b
+
+    def test_missing_date_gives_empty_key(self):
+        assert dedup_key(title="Вечеринка", starts_at=None, venue_name="Синица") == ""
+
+    def test_normalize_strips_filler_words(self):
+        assert normalize_text("Концерт 84 в Липецке!") == "84 в липецке"
+        assert normalize_text("Афиша мероприятий «Под куполом»") == "мероприятий под куполом"
+
+    def test_titles_similar_container(self):
+        assert titles_similar("Клубная ностальгия", "Клубная ностальгия 2.0")
+        assert not titles_similar("Вечер", "Вечер джаза")
+
+
+class TestStoreEventDedup:
+    def test_same_event_from_two_posts_creates_one_event(self, db, venue):
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+
+        first, created_a = store_event(
+            db, raw_item=item_a, event=make_event(), source_screen_name="v_megapolis"
+        )
+        second, created_b = store_event(
+            db, raw_item=item_b,
+            event=make_event(title="КЛУБНАЯ НОСТАЛЬГИЯ 2.0"),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created_a is True
+        assert created_b is False
+        assert first.id == second.id
+        assert db.query(Event).count() == 1
+        assert db.query(EventSource).count() == 2
+
+    def test_series_creates_separate_events(self, db, venue):
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+
+        store_event(db, raw_item=item_a, event=make_event(title="Выходные в баре", when=datetime(2026, 11, 27)), source_screen_name="v_megapolis")
+        store_event(db, raw_item=item_b, event=make_event(title="Выходные в баре", when=datetime(2026, 11, 14)), source_screen_name="v_megapolis")
+
+        assert db.query(Event).count() == 2
+
+    def test_event_without_date_not_merged_and_needs_review(self, db, venue):
+        item = make_raw_item(db)
+        event, created = store_event(
+            db, raw_item=item, event=make_event(when=None, conf=0.95), source_screen_name="v_megapolis"
+        )
+        assert created is True
+        assert event.needs_review is True
+
+    def test_higher_confidence_updates_existing(self, db, venue):
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+
+        store_event(db, raw_item=item_a, event=make_event(conf=0.5), source_screen_name="v_megapolis")
+        merged, _ = store_event(db, raw_item=item_b, event=make_event(conf=0.95), source_screen_name="v_megapolis")
+
+        assert merged.confidence == 0.95
+
+    def test_venue_resolved_from_source_screen_name(self, db, venue):
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(venue=None), source_screen_name="v_megapolis"
+        )
+        assert event.venue_id == venue.id
+
+    def test_date_equal_to_post_date_goes_to_review(self, db, venue):
+        """Дата события = дата поста — вероятно подмена published_at, нужна проверка."""
+        item = make_raw_item(db)
+        item.published_at = datetime(2026, 12, 5, 10)
+        db.flush()
+
+        event, created = store_event(
+            db, raw_item=item,
+            event=make_event(when=datetime(2026, 12, 5, 20), conf=0.99),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is True
+        assert event.needs_review is True
+
+    def test_normal_future_date_does_not_force_review(self, db, venue):
+        item = make_raw_item(db)
+        item.published_at = datetime(2026, 11, 20, 10)
+        db.flush()
+
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(when=datetime(2026, 12, 5, 20), conf=0.95),
+            source_screen_name="v_megapolis",
+        )
+
+        assert event.needs_review is False

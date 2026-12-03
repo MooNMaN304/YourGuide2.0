@@ -6,6 +6,7 @@
 
 from src.models.category import Category
 from src.models.event import Event, EventStatus
+from src.models.event_source import EventSource
 from src.models.raw_item import RawItem, RawItemStatus
 from src.models.source import Source, SourceHealth, SourceKind
 from src.models.venue import Venue
@@ -13,6 +14,7 @@ from src.models.venue import Venue
 __all__ = [
     "Category",
     "Event",
+    "EventSource",
     "EventStatus",
     "RawItem",
     "RawItemStatus",

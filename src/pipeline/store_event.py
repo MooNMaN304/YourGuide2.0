@@ -1,0 +1,157 @@
+"""Запись события в БД с кросс-дедупликацией (уровень 1).
+
+Правило: если в базе уже есть событие с тем же нормализованным ключом
+(title | день | место), новое событие не создаём — добавляем связь
+event_sources к существующему и повышаем его confidence, если новый
+источник увереннее.
+
+Если ключ неполный (нет даты) — склеивать вслепую нельзя: событие создаётся
+и уходит на ручную проверку. Решение о таких парах принимает человек в боте,
+а не код.
+
+Почему не модель: дедуп — повторяемое решение, его нельзя ставить на
+недетерминированный компонент. Модель появится только на конфликтных парах
+(уровень 3), когда правила реально не справятся.
+"""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.logger import get_logger
+from src.models import Event, EventSource, EventStatus, RawItem, Venue
+from src.pipeline.dedup import dedup_key, resolve_venue_name, starts_at_is_suspicious
+from src.schemas.extraction import ExtractedEvent
+
+logger = get_logger(__name__)
+
+
+def venue_by_source(db: Session) -> dict[str, str]:
+    """Карта vk_screen_name -> название заведения из справочника Venue."""
+    rows = db.scalars(select(Venue).where(Venue.vk_screen_name.is_not(None))).all()
+    return {v.vk_screen_name: v.name for v in rows if v.vk_screen_name}
+
+
+def find_venue(db: Session, name: str | None, city: str = "Липецк") -> Venue | None:
+    """Найти заведение по имени точно или по вхождению (без создания)."""
+    if not name:
+        return None
+    venue = db.scalar(select(Venue).where(Venue.name == name, Venue.city == city))
+    if venue:
+        return venue
+    # «Концерт Холл Мегаполис» должно найти «КРК Мегаполис» — только если имя
+    # заведения целиком есть в строке, не наоборот.
+    for candidate in db.scalars(select(Venue).where(Venue.city == city)).all():
+        if candidate.name.casefold() in name.casefold():
+            return candidate
+    return None
+
+
+def store_event(
+    db: Session,
+    *,
+    raw_item: RawItem,
+    event: ExtractedEvent,
+    source_screen_name: str | None = None,
+    city: str = "Липецк",
+    review_threshold: float = 0.7,
+) -> tuple[Event, bool]:
+    """Создать событие или найти дубль. Возвращает (событие, создано_ли_новое)."""
+    venue_name = resolve_venue_name(
+        event.venue_name,
+        venue_by_source=venue_by_source(db),
+        source_screen_name=source_screen_name,
+    )
+    key = dedup_key(title=event.title, starts_at=event.starts_at, venue_name=venue_name)
+
+    if key:
+        existing = _find_by_key(db, key, city=city)
+        if existing:
+            _link(db, existing, raw_item)
+            if event.confidence > existing.confidence:
+                existing.confidence = event.confidence
+                existing.needs_review = event.confidence < review_threshold
+            logger.info("Дубль: %r склеен с событием %s", event.title, existing.id)
+            return existing, False
+
+    venue = find_venue(db, venue_name, city=city)
+    # Дата события = дата поста почти наверняка означает подмену published_at.
+    # Не отбрасываем событие, но показываем человеку.
+    suspicious_date = starts_at_is_suspicious(event.starts_at, raw_item.published_at)
+    if suspicious_date:
+        logger.warning(
+            "Подозрительная дата %r: совпала с датой поста %s — на проверку",
+            event.title,
+            raw_item.published_at.date() if raw_item.published_at else None,
+        )
+    created = Event(
+        title=event.title[:500],
+        description=event.description,
+        starts_at=event.starts_at,
+        ends_at=event.ends_at,
+        city=city,
+        venue_id=venue.id if venue else None,
+        price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
+        price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
+        price_note=event.price_note,
+        source_url=event.source_url
+        or (raw_item.raw_payload.get("url") if raw_item.raw_payload else None),
+        confidence=event.confidence,
+        # Нет даты — событие нельзя проверить по календарю, покажем человеку.
+        # Подозрительная дата — тоже: вероятно, это дата публикации.
+        needs_review=(
+            event.confidence < review_threshold
+            or event.starts_at is None
+            or suspicious_date
+        ),
+        status=EventStatus.DRAFT,
+    )
+    db.add(created)
+    db.flush()
+    _link(db, created, raw_item)
+    return created, True
+
+
+def _link(db: Session, event: Event, raw_item: RawItem) -> None:
+    """Создать связь event_sources, если её ещё нет."""
+    exists = db.scalar(
+        select(EventSource).where(
+            EventSource.event_id == event.id,
+            EventSource.raw_item_id == raw_item.id,
+        )
+    )
+    if not exists:
+        db.add(EventSource(event_id=event.id, raw_item_id=raw_item.id))
+        db.flush()
+
+
+def _find_by_key(db: Session, key: str, *, city: str) -> Event | None:
+    """Найти событие с тем же ключом.
+
+    Перебираем только события того же дня — их единицы на город, поэтому
+    сравнение в Python дешевле, чем хранить отдельную нормализованную колонку
+    (на старте это преждевременная оптимизация).
+    """
+    _title_part, day_part, _venue_part = key.split("|", 2)
+
+    candidates = db.scalars(
+        select(Event).where(
+            Event.starts_at.is_not(None),
+            Event.city == city,
+        )
+    ).all()
+
+    for candidate in candidates:
+        if candidate.starts_at is None:
+            continue
+        if candidate.starts_at.date().isoformat() != day_part:
+            continue
+        candidate_venue = candidate.venue.name if candidate.venue else None
+        if dedup_key(
+            title=candidate.title,
+            starts_at=candidate.starts_at,
+            venue_name=candidate_venue,
+        ) == key:
+            return candidate
+    return None

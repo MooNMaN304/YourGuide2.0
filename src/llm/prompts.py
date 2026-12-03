@@ -37,6 +37,6 @@ EXTRACTION_SYSTEM = """Ты — экстрактор событий для аф�
 Формат ответа — СТРОГО объект с полем event. Когда есть мероприятие:
 {"is_event": true, "event": {"title": "84", "description": "Концерт в рамках 84tour.", "starts_at": "2026-12-03T20:00:00", "ends_at": null, "venue_name": "Концерт Холл Мегаполис", "address": null, "category": "концерт", "price_min": null, "price_max": null, "price_note": "уточняется", "source_url": null, "confidence": 0.95, "reason": null}}
 Когда мероприятия нет:
-{"is_event": false, "event": null}
+{"is_event": false, "event": null, "reason": "реклама меню"}
 
 Верни ТОЛЬКО этот JSON, без markdown и пояснений."""
