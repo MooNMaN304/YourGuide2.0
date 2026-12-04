@@ -71,6 +71,43 @@ def _is_past(starts_at, now=None) -> bool:
     return starts_at < now - timedelta(hours=PAST_EVENT_GRACE_HOURS)
 
 
+def ensure_categories(db: Session) -> dict[str, "Category"]:
+    """Создать справочник категорий, если его ещё нет. Возвращает slug -> Category."""
+    from src.models import Category
+    from src.pipeline.categories import CATEGORIES
+
+    existing = {c.slug: c for c in db.scalars(select(Category)).all()}
+    for slug, (name, _order) in CATEGORIES.items():
+        if slug not in existing:
+            category = Category(slug=slug, name=name)
+            db.add(category)
+            existing[slug] = category
+    db.flush()
+    return existing
+
+
+def _category_id(db: Session, slug: str):
+    """id категории по slug, с созданием справочника при первом обращении.
+
+    Без кэша в памяти: категории привязаны к сессии, и кэш на процесс тащит
+    объекты из закрытой сессии — это ломается и в тестах, и в планировщике,
+    где сессии создаются на каждый цикл. Один SELECT на событие дешевле баги.
+    """
+    from src.models import Category
+
+    category = db.scalar(select(Category).where(Category.slug == slug))
+    if category is None:
+        # Справочник ещё не создан: создаём целиком при первом событии
+        from src.pipeline.categories import CATEGORIES
+
+        if db.scalar(select(Category).limit(1)) is None:
+            for s, (name, _order) in CATEGORIES.items():
+                db.add(Category(slug=s, name=name))
+            db.flush()
+        category = db.scalar(select(Category).where(Category.slug == slug))
+    return getattr(category, "id", None)
+
+
 def store_event(
     db: Session,
     *,
@@ -131,6 +168,13 @@ def store_event(
             ),
             city=city,
         )
+    # Категория: свободный текст модели -> фиксированный slug.
+    # Справочник создаём лениво при первом событии.
+    from src.pipeline.categories import normalize_category
+
+    slug = normalize_category(event.category)
+    category_id = _category_id(db, slug)
+
     # Дата события = дата поста почти наверняка означает подмену published_at.
     # Не отбрасываем событие, но показываем человеку.
     suspicious_date = starts_at_is_suspicious(event.starts_at, raw_item.published_at)
@@ -147,6 +191,10 @@ def store_event(
         ends_at=event.ends_at,
         city=city,
         venue_id=venue.id if venue else None,
+        # Категория: свободный текст модели -> фиксированный slug из справочника.
+        # Без этого экран «категории» показать нечем, а свободный текст даёт
+        # сотни почти одинаковых пунктов меню.
+        category_id=category_id,
         # Исходное название от модели — даже если в справочнике не нашлось
         venue_name_raw=(event.venue_name or venue_name)[:300] if (event.venue_name or venue_name) else None,
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
