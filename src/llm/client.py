@@ -52,6 +52,85 @@ class LLMClient:
         self.api_key = api_key or settings.OPENROUTER_API_KEY
         self.base_url = base_url or settings.OPENROUTER_BASE_URL
 
+    def complete_text(
+        self,
+        *,
+        system: str,
+        user: str,
+        model: str | None = None,
+        temperature: float = 0.3,
+        max_retries: int = 2,
+    ) -> tuple[str, Decimal]:
+        """Получить свободный текст (не JSON). Для правки постов.
+
+        Схема здесь не нужна: человек уже написал инструкцию, и модель должна
+        вернуть именно готовый пост, а не объект. JSON-режим заставил бы её
+        заворачивать текст в поле, а это лишние кавычки и экранирование.
+        """
+        if not self.api_key:
+            raise LLMError("OPENROUTER_API_KEY не задан — заполни .env")
+
+        model = model or settings.fallback_model or settings.extractor_model
+        last_error: Exception | None = None
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                response = httpx.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "temperature": temperature,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                    },
+                    timeout=90.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+                choice = data["choices"][0]
+                content = (choice["message"]["content"] or "").strip()
+
+                usage = data.get("usage", {})
+                cost = estimate_cost(
+                    model,
+                    usage.get("prompt_tokens", 0),
+                    usage.get("completion_tokens", 0),
+                )
+                logger.info(
+                    "Правка поста %s: %d токенов, $%s | finish=%s",
+                    model,
+                    usage.get("completion_tokens", 0),
+                    cost,
+                    choice.get("finish_reason"),
+                )
+
+                if not content:
+                    raise ValueError(f"пустой ответ (finish={choice.get('finish_reason')})")
+                return content, cost
+
+            except (KeyError, ValueError, TypeError) as exc:
+                last_error = exc
+                logger.warning("Попытка %d/%d: %s", attempt, max_retries, exc)
+            except httpx.HTTPStatusError as exc:
+                last_error = exc
+                status = exc.response.status_code
+                logger.warning("Попытка %d/%d: HTTP %d", attempt, max_retries, status)
+                if status not in (429, 500, 502, 503, 504):
+                    break
+            except httpx.HTTPError as exc:
+                last_error = exc
+                logger.warning("Попытка %d/%d: сеть: %s", attempt, max_retries, exc)
+
+            time.sleep(2**attempt)
+
+        raise LLMError(f"Не удалось получить ответ за {max_retries} попыток: {last_error}")
+
     def complete_json(
         self,
         *,

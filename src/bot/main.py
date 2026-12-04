@@ -45,6 +45,7 @@ class EditFlow(StatesGroup):
     """
 
     waiting_text = State()
+    waiting_instruction = State()
 
 # Экземпляр бота на процесс. У aiogram 3 Dispatcher не хранит бота (нет
 # атрибута dp.bot — присвоение создаёт мёртвый атрибут-тень, а хендлеры
@@ -316,6 +317,35 @@ async def on_publish(callback: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("edit:"))
 async def on_edit(callback: CallbackQuery, state: FSMContext) -> None:
+    """Выбор способа правки: своими руками или инструкцией модели."""
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
+    await callback.answer()
+
+    await callback.message.answer(
+        "Как правим текст?",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✍️ Напишу сам", callback_data=f"edm:{event_id}"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="🤖 Попросить ИИ", callback_data=f"edi:{event_id}"
+                    )
+                ],
+            ]
+        ),
+    )
+
+
+@dp.callback_query(F.data.startswith("edm:"))
+async def on_edit_manual(callback: CallbackQuery, state: FSMContext) -> None:
+    """Режим «напишу сам»: ответ считается готовым текстом поста."""
     event_id = _parse_event_id(callback.data)
     if event_id is None:
         await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
@@ -331,14 +361,35 @@ async def on_edit(callback: CallbackQuery, state: FSMContext) -> None:
         current = render_event(event)
 
     await state.set_state(EditFlow.waiting_text)
-    await state.update_data(event_id=str(event_id), chat_id=callback.message.chat.id)
+    await state.update_data(event_id=str(event_id))
     await callback.answer()
 
     await callback.message.answer(
-        "✏️ Пришлите новый текст поста одним сообщением.\n\n"
-        "Он заменит автоматический текст при публикации.\n"
+        "✍️ Пришлите готовый текст поста — он заменит автоматический.\n"
         "Отмена: /cancel\n\n"
         f"Сейчас текст такой:\n\n{current}"
+    )
+
+
+@dp.callback_query(F.data.startswith("edi:"))
+async def on_edit_ai(callback: CallbackQuery, state: FSMContext) -> None:
+    """Режим «попросить ИИ»: ответ считается инструкцией модели."""
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
+
+    await state.set_state(EditFlow.waiting_instruction)
+    await state.update_data(event_id=str(event_id))
+    await callback.answer()
+
+    await callback.message.answer(
+        "🤖 Напишите, что изменить — модель перепишет пост.\n\n"
+        "Примеры:\n"
+        "• назови просто «Выходные в баре», убери эмодзи\n"
+        "• сократи до 3 строк, оставь расписание\n"
+        "• добавь «вход свободный», если он есть в тексте\n\n"
+        "Отмена: /cancel"
     )
 
 
@@ -392,6 +443,84 @@ async def on_edit_text(message: Message, state: FSMContext) -> None:
                     ),
                     InlineKeyboardButton(text="⏭ Скип", callback_data=f"skip:{event_id}"),
                 ]
+            ]
+        ),
+    )
+
+
+@dp.message(EditFlow.waiting_instruction, Command("cancel"))
+async def on_edit_ai_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Правка отменена")
+    await send_next(message.chat.id)
+
+
+@dp.message(EditFlow.waiting_instruction)
+async def on_edit_instruction(message: Message, state: FSMContext) -> None:
+    """Инструкция получена: переписываем пост моделью и показываем результат."""
+    data = await state.get_data()
+    raw_event_id = data.get("event_id")
+    await state.clear()
+
+    try:
+        event_id = uuid.UUID(str(raw_event_id))
+    except (ValueError, TypeError):
+        await message.answer("Не понял, какое событие править — откройте /queue заново")
+        return
+
+    instruction = (message.text or "").strip()
+    if len(instruction) < 5:
+        await message.answer("Опишите, что изменить (минимум пара слов)")
+        return
+
+    with session_scope() as db:
+        event = db.scalar(
+            select(Event).options(selectinload(Event.venue)).where(Event.id == event_id)
+        )
+        if event is None:
+            await message.answer("Событие не найдено")
+            return
+        current = render_event(event)
+
+    await message.answer("🤖 Переписываю…")
+
+    from src.llm.client import LLMClient, LLMError
+    from src.llm.post_edit import POST_EDIT_SYSTEM
+
+    try:
+        text, cost = LLMClient().complete_text(
+            system=POST_EDIT_SYSTEM,
+            user=f"Текст поста:\n\n{current}\n\nПросьба редактора:\n{instruction}",
+        )
+    except LLMError as exc:
+        # Модель недоступна (нет ключа, VPN, лимит) — человек не должен
+        # остаться без выхода: предлагаем написать вручную
+        logger.error("Правка моделью не удалась: %s", exc)
+        await message.answer(
+            f"⚠️ Модель недоступна: {exc}\n\n"
+            "Можно поправить вручную — нажмите ✏️ ещё раз и выберите «Напишу сам»."
+        )
+        return
+
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        if event is not None:
+            event.post_text_override = text
+            event.needs_review = False
+
+    logger.info("Пост правлен моделью по инструкции: %r ($%.5f)", instruction[:60], float(cost))
+
+    await message.answer(
+        f"Готово (${float(cost):.5f}). В канал уйдёт этот текст:\n\n{text}",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✅ Опубликовать", callback_data=f"pub:{event_id}"
+                    ),
+                    InlineKeyboardButton(text="🔄 Переписать", callback_data=f"edi:{event_id}"),
+                ],
+                [InlineKeyboardButton(text="⏭ Скип", callback_data=f"skip:{event_id}")],
             ]
         ),
     )
