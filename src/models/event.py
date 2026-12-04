@@ -41,6 +41,11 @@ class Event(Base, TimestampMixin):
     # нет: по этим строкам находится, каких заведений не хватает, и потом они
     # связываются с venue_id без повторного прогона модели.
     venue_name_raw: Mapped[str | None] = mapped_column(String(300), index=True)
+
+    # Текст поста, отредактированный человеком в боте. Если задан — публикуется
+    # он, а не сгенерированный из полей. Хранится на событии, а не в Post:
+    # правка делается ДО публикации, черновика поста ещё нет.
+    post_text_override: Mapped[str | None] = mapped_column(Text)
     category_id: Mapped[uuid.UUID | None] = mapped_column(
         UUIDType, ForeignKey("category.id", ondelete="SET NULL"), index=True
     )

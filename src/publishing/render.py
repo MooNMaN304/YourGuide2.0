@@ -46,7 +46,16 @@ def format_price(event: Event) -> str | None:
 
 
 def render_event(event: Event) -> str:
-    """Полный текст поста для одного события."""
+    """Полный текст поста для одного события.
+
+    Если человек отредактировал текст в боте, публикуется его вариант —
+    иначе он увидел бы в канале не то, что сохранял.
+    """
+    override = getattr(event, "post_text_override", None)
+    # Пробельная строка — не правка, а мусор: публиковать пустой пост нельзя
+    if override and override.strip():
+        return override.strip()
+
     lines = [event.title, ""]
 
     when = format_when(event.starts_at)

@@ -16,6 +16,9 @@ import uuid
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
@@ -30,7 +33,18 @@ from src.publishing.tg import PublishError, publish_text
 
 logger = get_logger(__name__)
 
-dp = Dispatcher()
+dp = Dispatcher(storage=MemoryStorage())
+
+
+class EditFlow(StatesGroup):
+    """Состояние «жду текст правки».
+
+    Только это и держим в FSM: сам текст правки пишется в БД (Post), поэтому
+    перезапуск бота не теряет правку — событие просто останется в черновиках
+    с отредактированным текстом.
+    """
+
+    waiting_text = State()
 
 # Экземпляр бота на процесс. У aiogram 3 Dispatcher не хранит бота (нет
 # атрибута dp.bot — присвоение создаёт мёртвый атрибут-тень, а хендлеры
@@ -301,11 +315,80 @@ async def on_publish(callback: CallbackQuery) -> None:
 
 
 @dp.callback_query(F.data.startswith("edit:"))
-async def on_edit(callback: CallbackQuery) -> None:
-    if _parse_event_id(callback.data) is None:
+async def on_edit(callback: CallbackQuery, state: FSMContext) -> None:
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
         await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
         return
-    await callback.answer("Правка появится в следующей версии", show_alert=True)
+
+    with session_scope() as db:
+        event = db.scalar(
+            select(Event).options(selectinload(Event.venue)).where(Event.id == event_id)
+        )
+        if event is None:
+            await callback.answer("Событие не найдено", show_alert=True)
+            return
+        current = render_event(event)
+
+    await state.set_state(EditFlow.waiting_text)
+    await state.update_data(event_id=str(event_id), chat_id=callback.message.chat.id)
+    await callback.answer()
+
+    await callback.message.answer(
+        "✏️ Пришлите новый текст поста одним сообщением.\n\n"
+        "Он заменит автоматический текст при публикации.\n"
+        "Отмена: /cancel\n\n"
+        f"Сейчас текст такой:\n\n{current}"
+    )
+
+
+@dp.message(EditFlow.waiting_text, Command("cancel"))
+async def on_edit_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Правка отменена")
+    await send_next(message.chat.id)
+
+
+@dp.message(EditFlow.waiting_text)
+async def on_edit_text(message: Message, state: FSMContext) -> None:
+    """Получили новый текст: сохраняем в событие и показываем результат."""
+    data = await state.get_data()
+    event_id = data.get("event_id")
+    await state.clear()
+
+    text = (message.text or "").strip()
+    if len(text) < 10:
+        await message.answer("Слишком коротко — пришлите текст постом (10+ символов)")
+        return
+
+    with session_scope() as db:
+        event = db.scalar(
+            select(Event).options(selectinload(Event.venue)).where(Event.id == event_id)
+        )
+        if event is None:
+            await message.answer("Событие не найдено")
+            return
+        # Правка заменяет весь текст поста, а не только описание:
+        # в канал уйдёт ровно то, что человек написал.
+        event.post_text_override = text
+        event.needs_review = False
+        title = event.title
+
+    logger.info("Текст события %r отредактирован вручную (%d симв.)", title, len(text))
+
+    await message.answer(
+        f"✅ Текст сохранён. В канал уйдёт именно он:\n\n{text}",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✅ Опубликовать", callback_data=f"pub:{event_id}"
+                    ),
+                    InlineKeyboardButton(text="⏭ Скип", callback_data=f"skip:{event_id}"),
+                ]
+            ]
+        ),
+    )
 
 
 @dp.message()

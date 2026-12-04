@@ -41,6 +41,7 @@ def main() -> int:
 
     # ── Название заведения от модели (даже если его нет в справочнике) ──
     add_column_if_missing("event", "venue_name_raw", "VARCHAR(300)")
+    add_column_if_missing("event", "post_text_override", "TEXT")
     with engine.begin() as conn:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_event_venue_name_raw ON event (venue_name_raw)"))
 
