@@ -353,8 +353,14 @@ async def on_edit_cancel(message: Message, state: FSMContext) -> None:
 async def on_edit_text(message: Message, state: FSMContext) -> None:
     """Получили новый текст: сохраняем в событие и показываем результат."""
     data = await state.get_data()
-    event_id = data.get("event_id")
+    raw_event_id = data.get("event_id")
     await state.clear()
+
+    try:
+        event_id = uuid.UUID(str(raw_event_id))
+    except (ValueError, TypeError):
+        await message.answer("Не понял, какое событие править — откройте /queue заново")
+        return
 
     text = (message.text or "").strip()
     if len(text) < 10:
