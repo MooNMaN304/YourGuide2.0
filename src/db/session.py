@@ -8,6 +8,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.config import settings
 
+IS_SQLITE = settings.DATABASE_URL.startswith("sqlite")
+
+# SQLite держит блокировку на запись на всю транзакцию: бот и сборщик,
+# работающие одновременно, падают с «database is locked». busy_timeout
+# заставляет ждать освобождения вместо мгновенной ошибки, а WAL позволяет
+# читать во время записи. На PostgreSQL этого не нужно.
+connect_args: dict = {}
+if IS_SQLITE:
+    connect_args = {"timeout": 30}
+
 # pool_pre_ping: соединение проверяется перед выдачей — спасает от «сервер
 # закрыл простаивающее соединение» после долгого сна планировщика.
 engine = create_engine(
@@ -16,9 +26,29 @@ engine = create_engine(
     pool_size=5,
     max_overflow=10,
     echo=False,
+    connect_args=connect_args,
 )
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def _enable_sqlite_wal() -> None:
+    """WAL: читатели не блокируют писателя и наоборот.
+
+    Без этого бот и планировщик сбора на одной базе будут сталкиваться
+    на каждой записи, а «database is locked» станет нормой.
+    """
+    if not IS_SQLITE:
+        return
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        conn.execute(text("PRAGMA journal_mode=WAL"))
+        conn.execute(text("PRAGMA synchronous=NORMAL"))
+        conn.commit()
+
+
+_enable_sqlite_wal()
 
 
 @contextmanager
