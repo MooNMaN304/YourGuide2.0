@@ -33,9 +33,14 @@ class Event(Base, TimestampMixin):
     is_all_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     city: Mapped[str] = mapped_column(String(120), nullable=False, default="Липецк")
+    # ── Заведение ──────────────────────────────────────────────
     venue_id: Mapped[uuid.UUID | None] = mapped_column(
         UUIDType, ForeignKey("venue.id", ondelete="SET NULL"), index=True
     )
+    # Как заведение назвал экстрактор. Хранится, даже если в справочнике его
+    # нет: по этим строкам находится, каких заведений не хватает, и потом они
+    # связываются с venue_id без повторного прогона модели.
+    venue_name_raw: Mapped[str | None] = mapped_column(String(300), index=True)
     category_id: Mapped[uuid.UUID | None] = mapped_column(
         UUIDType, ForeignKey("category.id", ondelete="SET NULL"), index=True
     )

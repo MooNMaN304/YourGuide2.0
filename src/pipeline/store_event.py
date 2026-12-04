@@ -123,6 +123,8 @@ def store_event(
         ends_at=event.ends_at,
         city=city,
         venue_id=venue.id if venue else None,
+        # Исходное название от модели — даже если в справочнике не нашлось
+        venue_name_raw=(event.venue_name or venue_name)[:300] if (event.venue_name or venue_name) else None,
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
         price_note=event.price_note,

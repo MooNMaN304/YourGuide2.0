@@ -265,6 +265,15 @@ def main() -> int:
                 for key in total:
                     if key in stats:
                         total[key] += stats[key]
+                # Коммит по источнику: прогон на 42 источника идёт десятки минут,
+                # и одна транзакция на всё означала бы потерю всей работы при
+                # обрыве (таймаут, Ctrl+C, разрыв сети). Цена — больше коммитов.
+                db.commit()
+                logger.info(
+                    "  итого по %s: новых %d, событий %d, склеено %d, стоимость $%.4f",
+                    source.name, stats.get("new", 0), stats.get("events_new", 0),
+                    stats.get("events_merged", 0), float(stats.get("cost", 0)),
+                )
 
             if args.report:
                 report_unmerged_similar(db)
