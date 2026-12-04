@@ -140,6 +140,42 @@ class TestStoreEventDedup:
         )
         assert event.source_url == "https://vk.com/wall-1_1"
 
+    def test_similar_title_different_wording_merged(self, db, venue):
+        """Уровень 2: то же событие, названное по-разному, не создаёт второй Event."""
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+
+        store_event(
+            db, raw_item=item_a,
+            event=make_event(title="Киноклуб «Ностальгия»: «Земля дрожит»"),
+            source_screen_name="v_megapolis",
+        )
+        merged, created = store_event(
+            db, raw_item=item_b,
+            event=make_event(title="Кинопоказ «Земля дрожит»"),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is False
+        assert db.query(Event).count() == 1
+        assert db.query(EventSource).count() == 2
+
+    def test_different_editions_not_merged(self, db, venue):
+        """«За одним столом» и «За одним столом: Кузнецовы» — разные выпуски."""
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+
+        store_event(db, raw_item=item_a, event=make_event(title="За одним столом"),
+                    source_screen_name="v_megapolis")
+        _, created = store_event(
+            db, raw_item=item_b,
+            event=make_event(title="За одним столом: Кузнецовы, короли фарфора"),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is True
+        assert db.query(Event).count() == 2
+
     def test_past_event_is_created_as_expired(self, db, venue):
         """Прошедший концерт не должен висеть в очереди на публикацию."""
         from src.models import EventStatus

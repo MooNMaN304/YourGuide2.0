@@ -120,3 +120,31 @@ def starts_at_is_suspicious(starts_at, published_at) -> bool:
     if starts_at is None or published_at is None:
         return False
     return starts_at.date() == published_at.date()
+
+
+# ── Уровень 2: похожесть названий ──────────────────────────────
+def title_tokens(value: str | None) -> set[str]:
+    """Значимые слова названия: короткие (предлоги, «на», «для») отбрасываем."""
+    return {w for w in normalize_text(value).split() if len(w) > 3}
+
+
+def title_similarity(a: str | None, b: str | None) -> float:
+    """Насколько одно название содержится в другом (0..1).
+
+    Почему не сравнение строк и не жаккар: «Киноклуб Ностальгия: Земля дрожит»
+    и «Кинопоказ Земля дрожит» — одно событие, но объединение множеств даёт
+    всего 0.40. Считаем долю общих слов от МЕНЬШЕГО множества: 2 из 3 = 0.67.
+
+    Защита от ложных склеек: если в меньшем названии меньше 3 значимых слов,
+    покрытие ненадёжно — «За одним столом» (2 слова) целиком входит в
+    «За одним столом: Кузнецовы, короли фарфора», но это разные выпуски.
+    Для коротких названий требуем взаимного покрытия (жаккар).
+    """
+    ta, tb = title_tokens(a), title_tokens(b)
+    if not ta or not tb:
+        return 0.0
+
+    small, large = sorted((ta, tb), key=len)
+    if len(small) < 3:
+        return len(ta & tb) / len(ta | tb)
+    return len(small & large) / len(small)

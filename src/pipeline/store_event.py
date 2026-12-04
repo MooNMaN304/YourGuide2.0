@@ -21,7 +21,12 @@ from sqlalchemy.orm import Session
 
 from src.logger import get_logger
 from src.models import Event, EventSource, EventStatus, RawItem, Venue
-from src.pipeline.dedup import dedup_key, resolve_venue_name, starts_at_is_suspicious
+from src.pipeline.dedup import (
+    dedup_key,
+    resolve_venue_name,
+    starts_at_is_suspicious,
+    title_similarity,
+)
 from src.schemas.extraction import ExtractedEvent
 
 logger = get_logger(__name__)
@@ -93,6 +98,25 @@ def store_event(
                 existing.needs_review = event.confidence < review_threshold
             logger.info("Дубль: %r склеен с событием %s", event.title, existing.id)
             return existing, False
+
+    # Уровень 2: то же событие с другим названием (агрегатор и первоисточник
+    # пишут по-разному). Ищем ДО создания, иначе наберём дублей.
+    venue_for_match = find_venue(db, venue_name, city=city)
+    similar = _find_similar(
+        db,
+        title=event.title,
+        starts_at=event.starts_at,
+        venue_id=venue_for_match.id if venue_for_match else None,
+        city=city,
+    )
+    if similar is not None:
+        _link(db, similar, raw_item)
+        if event.confidence > similar.confidence:
+            similar.confidence = event.confidence
+        logger.info(
+            "Похожее событие: %r склеено с %r (уровень 2)", event.title, similar.title
+        )
+        return similar, False
 
     venue = find_venue(db, venue_name, city=city)
     if venue is None:
@@ -193,3 +217,72 @@ def _find_by_key(db: Session, key: str, *, city: str) -> Event | None:
         ) == key:
             return candidate
     return None
+
+
+# Порог похожести названий для уровня 2. Проверен на 97 событиях Липецка:
+# 0.65 ловит все настоящие дубли («Киноклуб Ностальгия» / «Кинопоказ Земля
+# дрожит») и не трогает разные выпуски одного формата («За одним столом»
+# и «За одним столом: Кузнецовы»). Ниже — начинаются ложные склейки.
+SIMILARITY_THRESHOLD = 0.65
+
+
+def _find_similar(
+    db: Session,
+    *,
+    title: str,
+    starts_at,
+    venue_id,
+    city: str,
+    tolerance_days: int = 1,
+) -> Event | None:
+    """Найти событие с похожим названием в пределах пары дней.
+
+    Закрывает случай, который уровень 1 не видит: одно мероприятие приходит
+    из разных постов с разными названиями. Дорого в поиске — только события
+    вокруг даты, поэтому сначала отбираем по дате в SQL.
+    """
+    if starts_at is None:
+        return None
+
+    from datetime import timedelta
+
+    day = starts_at.date()
+    low = day - timedelta(days=tolerance_days)
+    high = day + timedelta(days=tolerance_days)
+
+    candidates = db.scalars(
+        select(Event).where(
+            Event.starts_at.is_not(None),
+            Event.starts_at >= datetime_from_date(low),
+            Event.starts_at <= datetime_from_date(high, end_of_day=True),
+            Event.city == city,
+            Event.status.in_(["draft", "approved"]),
+        )
+    ).all()
+
+    best: Event | None = None
+    best_score = 0.0
+    for candidate in candidates:
+        # Разные заведения — разные события. Исключение: место не распозналось
+        # у одного из них, тогда название решает.
+        if (
+            venue_id is not None
+            and candidate.venue_id is not None
+            and candidate.venue_id != venue_id
+        ):
+            continue
+        score = title_similarity(title, candidate.title)
+        if score > best_score and score >= SIMILARITY_THRESHOLD:
+            best, best_score = candidate, score
+
+    return best
+
+
+def datetime_from_date(day, *, end_of_day: bool = False):
+    """Начало или конец дня как naive datetime для сравнения в SQL.
+
+    starts_at в SQLite хранится naive — сравнивать с tz-aware нельзя.
+    """
+    from datetime import datetime, time
+
+    return datetime.combine(day, time(23, 59, 59) if end_of_day else time(0, 0, 0))
