@@ -16,6 +16,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from src.config import settings
 from src.db.base import Base
@@ -28,6 +29,22 @@ from src.publishing.tg import PublishError, publish_text
 logger = get_logger(__name__)
 
 dp = Dispatcher()
+
+# Экземпляр бота на процесс. У aiogram 3 Dispatcher не хранит бота (нет
+# атрибута dp.bot — присвоение создаёт мёртвый атрибут-тень, а хендлеры
+# падают на нём). Проще держать ссылку явно.
+_bot: Bot | None = None
+
+
+def bot_for(chat_id: int | None = None) -> Bot:
+    """Бот для исходящих сообщений.
+
+    Берём зарегистрированный при старте. chat_id оставлен в сигнатуре, чтобы
+    не переписывать вызовы, когда появится несколько бизнес-аккаунтов.
+    """
+    if _bot is None:
+        raise RuntimeError("Бот не инициализирован: main() не вызывался")
+    return _bot
 
 # Сколько событий показывать в «пакете» и в сводке
 QUEUE_PREVIEW = 10
@@ -70,6 +87,7 @@ def pending_events(limit: int = QUEUE_PREVIEW) -> list[Event]:
         return list(
             db.scalars(
                 select(Event)
+                .options(selectinload(Event.venue))
                 .where(
                     Event.status == EventStatus.DRAFT,
                     # Прошедшие и «без даты» в очередь не попадают: публиковать
@@ -158,9 +176,11 @@ async def send_next(chat_id: int, *, edit_message_id: int | None = None) -> None
     if not events:
         text = "Очередь пуста. Все события обработаны."
         if edit_message_id:
-            await dp.bot.edit_message_text(text, chat_id=chat_id, message_id=edit_message_id)
+            await bot_for(chat_id).edit_message_text(
+                text, chat_id=chat_id, message_id=edit_message_id
+            )
         else:
-            await dp.bot.send_message(chat_id, text)
+            await bot_for(chat_id).send_message(chat_id, text)
         return
 
     event = events[0]
@@ -169,11 +189,11 @@ async def send_next(chat_id: int, *, edit_message_id: int | None = None) -> None
     keyboard = decision_keyboard(str(event.id))
 
     if edit_message_id:
-        await dp.bot.edit_message_text(
+        await bot_for(chat_id).edit_message_text(
             text, chat_id=chat_id, message_id=edit_message_id, reply_markup=keyboard
         )
     else:
-        await dp.bot.send_message(chat_id, text, reply_markup=keyboard)
+        await bot_for(chat_id).send_message(chat_id, text, reply_markup=keyboard)
 
 
 @dp.callback_query(F.data.startswith("src:"))
@@ -202,7 +222,9 @@ async def on_publish(callback: CallbackQuery) -> None:
     event_id = callback.data.split(":", 1)[1]
 
     with session_scope() as db:
-        event = db.get(Event, event_id)
+        event = db.scalar(
+            select(Event).options(selectinload(Event.venue)).where(Event.id == event_id)
+        )
         if event is None:
             await callback.answer("Событие не найдено", show_alert=True)
             return
@@ -262,7 +284,8 @@ async def main() -> None:
         return
 
     bot = Bot(token=settings.BOT_TOKEN)
-    dp.bot = bot
+    global _bot
+    _bot = bot
     me = await bot.get_me()
     logger.info("Бот @%s запущен, админ %s", me.username, settings.ADMIN_CHAT_ID)
 
