@@ -12,6 +12,8 @@
     python -m src.bot.main
 """
 
+import uuid
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -198,7 +200,10 @@ async def send_next(chat_id: int, *, edit_message_id: int | None = None) -> None
 
 @dp.callback_query(F.data.startswith("src:"))
 async def on_source(callback: CallbackQuery) -> None:
-    event_id = callback.data.split(":", 1)[1]
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
     with session_scope() as db:
         event = db.get(Event, event_id)
         url = event.source_url if event else None
@@ -208,7 +213,10 @@ async def on_source(callback: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("skip:"))
 async def on_skip(callback: CallbackQuery) -> None:
-    event_id = callback.data.split(":", 1)[1]
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
     with session_scope() as db:
         event = db.get(Event, event_id)
         if event:
@@ -217,9 +225,39 @@ async def on_skip(callback: CallbackQuery) -> None:
     await send_next(callback.message.chat.id, edit_message_id=callback.message.message_id)
 
 
+def _parse_event_id(data: str | None) -> uuid.UUID | None:
+    """Достать UUID из 'pub:<uuid>'. None, если данные битые.
+
+    Telegram крутит «часики» на кнопке, пока хендлер не вызовет callback.answer.
+    Если сюда придёт мусор, падение внутри хендлера оставит кнопку висеть —
+    поэтому мусор отсекаем здесь и отвечаем явно.
+
+    Возвращаем объект uuid.UUID, а не строку: UUIDType в запросе требует
+    .hex у значения, и строка падает с "'str' object has no attribute 'hex'".
+    """
+    if not data or ":" not in data:
+        return None
+    value = data.split(":", 1)[1]
+    try:
+        return uuid.UUID(value)
+    except (ValueError, TypeError):
+        return None
+
+
 @dp.callback_query(F.data.startswith("pub:"))
 async def on_publish(callback: CallbackQuery) -> None:
-    event_id = callback.data.split(":", 1)[1]
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer(
+            "Кнопка устарела — откройте /queue заново", show_alert=True
+        )
+        return
+
+    if not settings.PUBLISH_CHANNEL_ID:
+        await callback.answer(
+            "PUBLISH_CHANNEL_ID не задан в .env — некуда публиковать", show_alert=True
+        )
+        return
 
     with session_scope() as db:
         event = db.scalar(
@@ -264,12 +302,28 @@ async def on_publish(callback: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("edit:"))
 async def on_edit(callback: CallbackQuery) -> None:
+    if _parse_event_id(callback.data) is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
     await callback.answer("Правка появится в следующей версии", show_alert=True)
 
 
 @dp.message()
 async def fallback(message: Message) -> None:
     await message.answer("Не понял. /queue — очередь, /stats — статистика.")
+
+
+@dp.channel_post()
+async def on_channel_post(message: Message) -> None:
+    """Служебный хендлер: узнаём chat_id канала по первому посту.
+
+    Нужен один раз при настройке: приватный канал не имеет @username, и
+    numeric id иначе не узнать. Печатаем в лог, чтобы можно было прописать
+    PUBLISH_CHANNEL_ID.
+    """
+    logger.info(
+        "CHANNEL_ID: %s | %r", message.chat.id, message.chat.title
+    )
 
 
 async def main() -> None:
