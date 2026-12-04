@@ -57,22 +57,45 @@ def next_keyboard() -> InlineKeyboardMarkup:
 
 # ── Выборка из БД ──────────────────────────────────────────────
 def pending_events(limit: int = QUEUE_PREVIEW) -> list[Event]:
-    """События, ждущие решения: черновики с датой в будущем, ближайшие первыми."""
+    """События, ждущие решения: черновики с датой в будущем, ближайшие первыми.
+
+    Сортировка с явным приоритетом: события с датой идут раньше, чем «дата
+    уточняется». В SQLite ORDER BY starts_at ставит NULL первыми — в очереди
+    бота сверху оказывались бы самые бесполезные записи.
+    """
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
     with session_scope() as db:
         return list(
             db.scalars(
                 select(Event)
-                .where(Event.status == EventStatus.DRAFT)
-                .order_by(Event.starts_at.is_(None), Event.starts_at)
+                .where(
+                    Event.status == EventStatus.DRAFT,
+                    # Прошедшие и «без даты» в очередь не попадают: публиковать
+                    # событие из прошлого нельзя, а без даты нечего показать.
+                    Event.starts_at.is_not(None),
+                    Event.starts_at >= now,
+                )
+                .order_by(Event.starts_at)
                 .limit(limit)
             ).all()
         )
 
 
 def count_pending() -> int:
+    """Сколько событий реально ждёт решения (с датой в будущем)."""
+    from datetime import UTC, datetime
+
     with session_scope() as db:
         return db.scalar(
-            select(func.count()).select_from(Event).where(Event.status == EventStatus.DRAFT)
+            select(func.count())
+            .select_from(Event)
+            .where(
+                Event.status == EventStatus.DRAFT,
+                Event.starts_at.is_not(None),
+                Event.starts_at >= datetime.now(UTC),
+            )
         ) or 0
 
 
