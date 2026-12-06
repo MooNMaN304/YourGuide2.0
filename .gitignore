@@ -25,3 +25,8 @@ logs/
 .idea/
 .vscode/
 *.swp
+
+# Перенос базы
+*.db-journal
+test_dump.json
+dump.json
