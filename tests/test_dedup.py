@@ -142,17 +142,23 @@ class TestStoreEventDedup:
 
     def test_similar_title_different_wording_merged(self, db, venue):
         """Уровень 2: то же событие, названное по-разному, не создаёт второй Event."""
+        from datetime import timedelta
+
         item_a = make_raw_item(db)
         item_b = make_raw_item(db)
+        # Дата берётся от сегодняшнего дня: фиксированная дата через месяц
+        # окажется в прошлом, событие уйдёт в expired, и тест сломается
+        # не от регрессии, а от календаря.
+        when = datetime.now() + timedelta(days=30)
 
         store_event(
             db, raw_item=item_a,
-            event=make_event(title="Киноклуб «Ностальгия»: «Земля дрожит»"),
+            event=make_event(title="Киноклуб «Ностальгия»: «Земля дрожит»", when=when),
             source_screen_name="v_megapolis",
         )
         merged, created = store_event(
             db, raw_item=item_b,
-            event=make_event(title="Кинопоказ «Земля дрожит»"),
+            event=make_event(title="Кинопоказ «Земля дрожит»", when=when),
             source_screen_name="v_megapolis",
         )
 
@@ -162,14 +168,17 @@ class TestStoreEventDedup:
 
     def test_different_editions_not_merged(self, db, venue):
         """«За одним столом» и «За одним столом: Кузнецовы» — разные выпуски."""
+        from datetime import timedelta
+
         item_a = make_raw_item(db)
         item_b = make_raw_item(db)
+        when = datetime.now() + timedelta(days=30)
 
-        store_event(db, raw_item=item_a, event=make_event(title="За одним столом"),
+        store_event(db, raw_item=item_a, event=make_event(title="За одним столом", when=when),
                     source_screen_name="v_megapolis")
         _, created = store_event(
             db, raw_item=item_b,
-            event=make_event(title="За одним столом: Кузнецовы, короли фарфора"),
+            event=make_event(title="За одним столом: Кузнецовы, короли фарфора", when=when),
             source_screen_name="v_megapolis",
         )
 
