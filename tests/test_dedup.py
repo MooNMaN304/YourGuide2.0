@@ -34,8 +34,16 @@ def make_raw_item(db, screen_name: str = "v_megapolis") -> RawItem:
     return item
 
 
-def make_event(title="Клубная ностальгия 2.0", when=datetime(2026, 12, 5, 20), conf=0.8, venue=None):
-    return ExtractedEvent(title=title, starts_at=when, confidence=conf, venue_name=venue)
+def make_event(
+    title="Клубная ностальгия 2.0",
+    when=datetime(2026, 12, 5, 20),
+    conf=0.8,
+    venue=None,
+    address=None,
+):
+    return ExtractedEvent(
+        title=title, starts_at=when, confidence=conf, venue_name=venue, address=address
+    )
 
 
 @pytest.fixture
@@ -131,6 +139,33 @@ class TestStoreEventDedup:
             source_screen_name="v_megapolis",
         )
         assert event.venue_id == venue.id
+
+    def test_source_venue_not_shown_as_event_place(self, db, venue):
+        """Место источника — только для склейки дублей, не для показа.
+
+        Живой случай: пост из паблика «Библиотека» про вечер в «Прачечной».
+        Модель место не нашла, и событие получило адрес библиотеки —
+        человек пошёл бы не туда.
+        """
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(venue=None),
+            source_screen_name="v_megapolis",
+        )
+        # Заведение подставлено для дедупа...
+        assert event.venue_id == venue.id
+        # ...но в поле «где» его нет: модель место не называла.
+        assert event.venue_name_raw is None
+
+    def test_address_from_post_stored_on_event(self, db, venue):
+        """Адрес из поста хранится отдельно и точнее справочника."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(address="Заводская площадь, 9")
+        )
+        assert event.venue_address_raw == "Заводская площадь, 9"
+
 
     def test_source_url_taken_from_raw_payload(self, db, venue):
         """Ссылка на пост сохраняется в событие — без неё пост не показать."""

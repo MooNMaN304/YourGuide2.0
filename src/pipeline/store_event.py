@@ -119,11 +119,17 @@ def store_event(
     review_threshold: float = 0.7,
 ) -> tuple[Event, bool]:
     """Создать событие или найти дубль. Возвращает (событие, создано_ли_новое)."""
+    # Место для ключа дедупа: если модель не нашла, берём заведение источника.
+    # Это нужно только для склейки дублей — отображаемое место считается отдельно.
     venue_name = resolve_venue_name(
         event.venue_name,
         venue_by_source=venue_by_source(db),
         source_screen_name=source_screen_name,
     )
+    # Место для показа: ТОЛЬКО то, что сказано в тексте афиши.
+    # Поставить сюда заведение источника нельзя — в посте библиотеки может
+    # быть афиша «Прачечной» на другом адресе, и человек получит чужое место.
+    displayed_venue = event.venue_name
     key = dedup_key(title=event.title, starts_at=event.starts_at, venue_name=venue_name)
 
     if key:
@@ -155,10 +161,11 @@ def store_event(
         )
         return similar, False
 
-    venue = find_venue(db, venue_name, city=city)
+    # Заведение ищем по тому месту, что сказано в тексте. Подстановка
+    # «по источнику» остаётся только запасным вариантом: лучше показать
+    # событие без адреса, чем с адресом чужого заведения.
+    venue = find_venue(db, displayed_venue, city=city)
     if venue is None:
-        # Модель назвала место так, что в справочнике его нет («у нас в баре»).
-        # Событие из поста Синицы всё равно происходит в Синице.
         venue = find_venue(
             db,
             resolve_venue_name(
@@ -196,7 +203,10 @@ def store_event(
         # сотни почти одинаковых пунктов меню.
         category_id=category_id,
         # Исходное название от модели — даже если в справочнике не нашлось
-        venue_name_raw=(event.venue_name or venue_name)[:300] if (event.venue_name or venue_name) else None,
+        # Только то, что назвала модель. Подстановка источника сюда не идёт:
+        # это имя для показа человеку, а не технический ключ дедупа.
+        venue_name_raw=displayed_venue[:300] if displayed_venue else None,
+        venue_address_raw=(event.address or "")[:300] or None,
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
         price_note=event.price_note,

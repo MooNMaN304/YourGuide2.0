@@ -61,11 +61,22 @@ def render_event(event: Event) -> str:
     when = format_when(event.starts_at)
     lines.append(f"Когда: {when}")
 
-    if event.venue is not None:
-        place = event.venue.name
-        if event.venue.address:
-            place = f"{place}, {event.venue.address}"
+    # Адрес из поста точнее справочника: там сказано, куда идти именно сейчас
+    # («Прачечная, Заводская площадь, 9, 3 этаж»). Адрес заведения — запасной.
+    place = (
+        event.venue.name
+        if event.venue is not None
+        else event.venue_name_raw
+    )
+    address = event.venue_address_raw or (
+        event.venue.address if event.venue is not None else None
+    )
+    if place and address:
+        lines.append(f"Где: {place}, {address}")
+    elif place:
         lines.append(f"Где: {place}")
+    elif event.city:
+        lines.append(f"Где: {event.city}")
     elif event.city:
         lines.append(f"Где: {event.city}")
 
