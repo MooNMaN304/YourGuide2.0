@@ -21,8 +21,14 @@ class ExtractedEvent(BaseModel):
         default=None, description="Дата и время начала в ISO 8601. None, если не указано"
     )
     ends_at: datetime | None = None
-    venue_name: str | None = Field(default=None, description="Название места: клуб, театр, парк")
-    address: str | None = None
+    venue_name: str | None = Field(
+        default=None,
+        description="Название места: клуб, театр, кафе, парк. Ищи в строке «МЕСТО» "
+        "или «ГДЕ». Это НЕ организатор и НЕ название самого события",
+    )
+    address: str | None = Field(
+        default=None, description="Адрес места: улица, дом. Только если указан явно"
+    )
     category: str | None = Field(
         default=None,
         description="Одна категория: концерт, выставка, театр, кино, спорт, "
