@@ -98,7 +98,9 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         items = VKCollector(limit=limit).fetch(source)
         record_success(source, len(items))
     except CollectorError as exc:
-        record_failure(source, str(exc), blocked=exc.blocked)
+        record_failure(
+            source, str(exc), blocked=exc.blocked, token_problem=exc.token_problem
+        )
         logger.error("%s: сбор не удался: %s", source.name, exc)
         stats["error"] = str(exc)
         return stats

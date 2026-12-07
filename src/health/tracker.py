@@ -46,6 +46,7 @@ def record_failure(
     error: str,
     *,
     blocked: bool = False,
+    token_problem: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Отметить провал. Возвращает True, если надо слать алерт человеку."""
@@ -57,7 +58,12 @@ def record_failure(
 
     previous_health = source.health
 
-    if blocked:
+    if token_problem:
+        # Ключ один на все источники. Если он сломан, «заблокированными»
+        # стали бы все сразу, и после починки ключа возвращать их вручную.
+        # Ставим DEGRADED: видно в отчёте, но источник остаётся рабочим.
+        source.health = SourceHealth.DEGRADED
+    elif blocked:
         source.health = SourceHealth.BLOCKED
     elif source.consecutive_failures >= BROKEN_FAILURES:
         source.health = SourceHealth.BROKEN

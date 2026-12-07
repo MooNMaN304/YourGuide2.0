@@ -138,4 +138,7 @@ def test_vk_api_error_is_raised_not_swallowed(monkeypatch):
         collector.fetch(_source())
 
     assert "ошибка 5" in str(exc_info.value)
-    assert exc_info.value.blocked is True
+    # Битый ключ API — не вина источника: один ключ на все 32 паблика.
+    # Пометка blocked выключила бы их все до ручной починки.
+    assert exc_info.value.blocked is False
+    assert exc_info.value.token_problem is True

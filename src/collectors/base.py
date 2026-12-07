@@ -41,11 +41,16 @@ class CollectedItem:
 class CollectorError(Exception):
     """Ошибка сбора. Тип ошибки важен для классификации здоровья источника."""
 
-    def __init__(self, message: str, *, blocked: bool = False) -> None:
+    def __init__(
+        self, message: str, *, blocked: bool = False, token_problem: bool = False
+    ) -> None:
         super().__init__(message)
         # blocked=True означает капчу/403 — источник надо показать человеку,
         # автоповтор бессмысленен.
         self.blocked = blocked
+        # token_problem=True — виноват общий ключ API, а не сам источник.
+        # Такой источник нельзя помечать мёртвым: он оживёт вместе с ключом.
+        self.token_problem = token_problem
 
 
 class Collector(ABC):

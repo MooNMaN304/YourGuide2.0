@@ -109,10 +109,16 @@ class Source(Base, TimestampMixin):
 
     @property
     def is_usable(self) -> bool:
-        """Стоит ли вообще тратить на источник деньги и время."""
+        """Стоит ли вообще тратить на источник деньги и время.
+
+        UNKNOWN пробуем: живость ещё не проверена, и узнать её можно только
+        одним способом — сходить в VK. Если требовать ACTIVE, неисследованный
+        источник никогда не станет ACTIVE, потому что в работу не пойдёт.
+        Потратить один запрос на проверку дешевле, чем потерять живой паблик.
+        """
         return (
             self.is_active
-            and self.activity == SourceActivity.ACTIVE
+            and self.activity in (SourceActivity.ACTIVE, SourceActivity.UNKNOWN)
             and self.health != SourceHealth.BLOCKED
         )
 

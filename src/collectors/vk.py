@@ -142,11 +142,16 @@ class VKCollector(Collector):
         if "error" in body:
             err = body["error"]
             code = err.get("error_code")
-            # 5 — токен невалиден; 6 — слишком много запросов; 18 — удалена
-            blocked = code in (5, 6, 9)
+            # Блокировать источник по вине токена нельзя: токен один на все
+            # 32 источника, и если он битый, «заблокированными» станут все —
+            # включая живые паблики. Проблема токена видна по алерту, а
+            # источник должен остаться рабочим, как только токен починят.
+            # 6 (лимит) и 9 (flood) — тоже временные, не про источник.
+            blocked = code in (15, 18)  # 15 — доступ закрыт, 18 — удалено
             raise CollectorError(
                 f"VK API ошибка {code}: {err.get('error_msg')}",
                 blocked=blocked,
+                token_problem=code in (5, 6, 9),
             )
         return body.get("response", {})
 

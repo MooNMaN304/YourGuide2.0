@@ -114,9 +114,21 @@ class TestSourceUsable:
     def test_stale_not_usable(self):
         assert self._source(activity=SourceActivity.STALE).is_usable is False
 
-    def test_unknown_not_usable_until_audited(self):
-        """Новый источник не идёт в работу, пока аудит не подтвердил живость."""
-        assert self._source(activity=SourceActivity.UNKNOWN).is_usable is False
+    def test_unknown_is_usable(self):
+        """Неисследованный источник пробуем: иначе он никогда не станет ACTIVE.
+
+        Живой случай: после переноса базы все источники стали UNKNOWN,
+        и сбор остановился полностью — «в работе: 0» из 57.
+        """
+        assert self._source(activity=SourceActivity.UNKNOWN).is_usable is True
+
+    def test_dead_not_usable(self):
+        """Мёртвый источник не трогаем — денег он не стоит."""
+        assert self._source(activity=SourceActivity.DEAD).is_usable is False
+
+    def test_stale_not_usable(self):
+        """Давно не постивший — на проверку, а не в постоянную работу."""
+        assert self._source(activity=SourceActivity.STALE).is_usable is False
 
     def test_inactive_not_usable(self):
         assert self._source(is_active=False).is_usable is False
