@@ -40,7 +40,8 @@ logger = get_logger(__name__)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--apply", action="store_true",
+                        help="записать изменения (без флага — только показать)")
     parser.add_argument("--limit", type=int, default=200)
     args = parser.parse_args()
 
@@ -120,8 +121,11 @@ def main() -> int:
             f"\nОбновлено: {updated}, без изменений: {unchanged}, ошибок: {failed}, "
             f"стоимость ${cost_total:.4f}"
         )
-        if args.dry_run:
-            print("(dry-run: БД НЕ изменена — изменения откатятся)")
+        if not args.apply:
+            print("\nПоказан план. Записать: добавь --apply")
+            db.rollback()
+        else:
+            print("\nИзменения сохранены")
 
     return 0
 
