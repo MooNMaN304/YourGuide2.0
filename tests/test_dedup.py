@@ -12,7 +12,7 @@ import pytest
 
 from src.models import Event, EventSource, RawItem, Source, SourceKind, Venue
 from src.pipeline.dedup import dedup_key, normalize_text, titles_similar
-from src.pipeline.store_event import store_event
+from src.pipeline.store_event import find_venue, store_event
 from src.schemas.extraction import ExtractedEvent
 
 
@@ -165,6 +165,29 @@ class TestStoreEventDedup:
             db, raw_item=item, event=make_event(address="Заводская площадь, 9")
         )
         assert event.venue_address_raw == "Заводская площадь, 9"
+
+    def test_two_halls_of_one_library_not_confused(self, db):
+        """«Прачечная» и «Библиотека» — разные площадки одного учреждения.
+
+        Живой случай: пост из паблика библиотеки про вечер в «Прачечной»
+        (Заводская площадь, 9). Место события — Прачечная, а не библиотека
+        на Октябрьской, 28.
+        """
+        prachechnaya = Venue(
+            name="Прачечная", city="Липецк", address="Заводская площадь, 9, 3 этаж"
+        )
+        biblioteka = Venue(
+            name="Библиотека (культурное пространство)",
+            city="Липецк",
+            address="ул. Октябрьская, 28",
+        )
+        db.add_all([prachechnaya, biblioteka])
+        db.flush()
+
+        assert find_venue(db, "Прачечная").id == prachechnaya.id
+        assert find_venue(db, "в Прачечной").id == prachechnaya.id
+        assert find_venue(db, "Библиотека").id == biblioteka.id
+
 
 
     def test_source_url_taken_from_raw_payload(self, db, venue):

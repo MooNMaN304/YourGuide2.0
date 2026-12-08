@@ -14,6 +14,7 @@ event_sources к существующему и повышаем его confidenc
 (уровень 3), когда правила реально не справятся.
 """
 
+import re
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -36,6 +37,25 @@ logger = get_logger(__name__)
 # и терять сырьё нельзя (raw_item остаётся, событие можно пересмотреть).
 PAST_EVENT_GRACE_HOURS = 6
 
+# Предлоги и обёртки, которые модель добавляет к названию места:
+# «в Прачечной», «у Буксира», «кафе «Вобла»», «клуб Underground»
+_VENUE_STOPWORDS = frozenset(
+    {
+        "в", "во", "на", "у", "при", "около", "возле",
+        "кафе", "бар", "клуб", "ресторан", "паб", "кофейня",
+        "пространство", "площадка", "зал", "театр", "парк",
+        "г", "город", "липецк", "липецке",
+    }
+)
+
+# Окончания, которые отрезаем, чтобы «Прачечной» и «Прачечная» совпали.
+# От длинных к коротким: иначе «-ая» съест часть «-чная».
+_VENUE_ENDINGS = (
+    "ыми", "ими", "ого", "его", "ому", "ему",
+    "ой", "ей", "ом", "ем", "ую", "юю", "ых", "их",
+    "ая", "яя", "ые", "ие", "ый", "ий", "а", "я", "ы", "и", "у", "ю", "е", "о",
+)
+
 
 def venue_by_source(db: Session) -> dict[str, str]:
     """Карта vk_screen_name -> название заведения из справочника Venue."""
@@ -50,12 +70,51 @@ def find_venue(db: Session, name: str | None, city: str = "Липецк") -> Ven
     venue = db.scalar(select(Venue).where(Venue.name == name, Venue.city == city))
     if venue:
         return venue
-    # «Концерт Холл Мегаполис» должно найти «КРК Мегаполис» — только если имя
-    # заведения целиком есть в строке, не наоборот.
+
+    # Модель пишет так, как в тексте: «в Прачечной», «у Буксира», «кафе Вобла».
+    # Убираем предлоги и приводим к начальной форме — иначе «Прачечной»
+    # не совпадёт с «Прачечная», хотя это одно заведение.
+    stem = _name_stem(name)
     for candidate in db.scalars(select(Venue).where(Venue.city == city)).all():
-        if candidate.name.casefold() in name.casefold():
+        cand_cf = candidate.name.casefold()
+        # «Концерт Холл Мегаполис» должно найти «КРК Мегаполис» — только если
+        # имя заведения целиком есть в строке, не наоборот.
+        if cand_cf in name.casefold():
+            return candidate
+        # «Прачечной» / «Прачечную» / «Прачечная» — одна и та же основа
+        if stem and _name_stem(candidate.name) == stem:
+            return candidate
+        # «Прачечная» внутри «кафе Прачечная, Заводская площадь»
+        if cand_cf and cand_cf in stem:
+            return candidate
+        # «Библиотека» -> «Библиотека (культурное пространство)»:
+        # уточнение в скобках не меняет заведение. Сравниваем основное имя.
+        main = _name_stem(cand_cf.split("(")[0])
+        if main and main in stem:
             return candidate
     return None
+
+
+def _name_stem(name: str | None) -> str:
+    """Основа имени для сравнения в разных падежах.
+
+    Не полноценная морфология, а грубая обрезка окончаний: для названий
+    заведений («Прачечная/Прачечной/Прачечную») этого хватает, а для
+    коротких имён («12») отключена, чтобы не склеить лишнее.
+    """
+    if not name:
+        return ""
+    text = name.casefold()
+    # Предлоги и слова-обёртки: «в Прачечной», «кафе «Вобла»», «у Буксира»
+    text = re.sub(r"[«»\"'(),]", " ", text)
+    words = [w for w in text.split() if w not in _VENUE_STOPWORDS]
+    if not words:
+        return ""
+    word = " ".join(words)
+    for ending in _VENUE_ENDINGS:
+        if len(word) - len(ending) >= 4 and word.endswith(ending):
+            return word[: -len(ending)]
+    return word
 
 
 def _is_past(starts_at, now=None) -> bool:
