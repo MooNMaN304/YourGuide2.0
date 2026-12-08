@@ -5,6 +5,7 @@
 поэтому клиент подменяется фейком.
 """
 
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -30,12 +31,14 @@ class FakeClient:
         return value, Decimal("0.0001")
 
 
-def make_result(confidence: float) -> ExtractionResult:
+def make_result(confidence: float, *, starts_at=None) -> ExtractionResult:
+    """Событие с датой по умолчанию: без даты срабатывает другое правило."""
     return ExtractionResult(
         is_event=True,
         event=ExtractedEvent(
             title="Концерт в филармонии",
             confidence=confidence,
+            starts_at=starts_at,
         ),
     )
 
@@ -60,8 +63,8 @@ class TestExtractWithFallback:
     def test_low_confidence_escalated(self, models):
         client = FakeClient(
             {
-                "cheap/model": make_result(0.4),
-                "strong/model": make_result(0.9),
+                "cheap/model": make_result(0.4, starts_at=datetime(2026, 12, 20, 19)),
+                "strong/model": make_result(0.9, starts_at=datetime(2026, 12, 20, 19)),
             }
         )
         result, cost = extract_with_fallback(client, text="текст")
@@ -69,6 +72,22 @@ class TestExtractWithFallback:
         assert client.calls == ["cheap/model", "strong/model"]
         # Платим за обе попытки
         assert cost == Decimal("0.0002")
+
+    def test_missing_date_not_escalated(self, models):
+        """Нет даты в тексте — сильная модель её не найдёт, деньги впустую.
+
+        Живой случай: RSS-ленты отдают описание без даты. Каждый такой пост
+        звал вторую модель и получал тот же null — половина бюджета.
+        """
+        client = FakeClient(
+            {
+                "cheap/model": make_result(0.4, starts_at=None),
+                "strong/model": make_result(0.9, starts_at=None),
+            }
+        )
+        result, _ = extract_with_fallback(client, text="описание без даты")
+        assert client.calls == ["cheap/model"]
+        assert result.event.confidence == 0.4
 
     def test_not_event_not_escalated(self, models):
         client = FakeClient({"cheap/model": ExtractionResult(is_event=False)})

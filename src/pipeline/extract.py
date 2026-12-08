@@ -62,10 +62,17 @@ def extract_with_fallback(
 
         # Дешёвая модель уверена — отдаём как есть.
         # Порог намеренно мягкий: событие всё равно идёт на проверку человеком.
+        # Но «низкая уверенность из-за отсутствия даты» — не повод звать
+        # сильную модель: в тексте даты нет, и она её не найдёт. На RSS-лентах
+        # таких постов половина; каждый перепрогон — двойные деньги и время.
+        no_date_in_text = result.is_event and result.event is not None and (
+            result.event.starts_at is None
+        )
         needs_fallback = (
             result.is_event
             and result.event is not None
             and result.event.confidence < settings.CONFIDENCE_REVIEW_THRESHOLD
+            and not no_date_in_text
         )
         if not needs_fallback or not settings.fallback_model:
             return result, total_cost
