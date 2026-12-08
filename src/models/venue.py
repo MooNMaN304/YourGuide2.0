@@ -29,6 +29,13 @@ class Venue(Base, TimestampMixin):
     vk_screen_name: Mapped[str | None] = mapped_column(String(100), index=True)
     tg_username: Mapped[str | None] = mapped_column(String(100), index=True)
 
+    # Другие написания того же места через «|»: «Концерт Холл Мегаполис|
+    # Мегаполис|Концерт Холл». Модель видит афиши в разных пабликах и пишет
+    # место по-разному; без алиасов одно заведение превращается в пять
+    # «новых». Храним строкой, а не JSON: SQLite не умеет массивов, а
+    # разбирать «|» дешевле, чем возиться с сериализацией.
+    aliases: Mapped[str | None] = mapped_column(String(1000))
+
     events: Mapped[list["Event"]] = relationship(back_populates="venue")  # noqa: F821
 
     __table_args__ = (

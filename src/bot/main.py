@@ -20,14 +20,15 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
 from src.config import settings
 from src.db.base import Base
 from src.db.session import engine, session_scope
 from src.logger import get_logger, setup_logging
-from src.models import Event, EventStatus, Post, PostStatus
+from src.models import Event, EventStatus, Post, PostStatus, Venue
+from src.pipeline.store_event import find_venue
 from src.publishing.render import render_event, render_queue_item
 from src.publishing.tg import PublishError, publish_text
 
@@ -156,7 +157,8 @@ async def cmd_start(message: Message) -> None:
     await message.answer(
         "YourGuide 2.0 — Афиша Липецка.\n\n"
         "/queue — события на утверждение\n"
-        "/stats — что в базе и сколько потрачено\n\n"
+        "/stats — что в базе и сколько потрачено\n"
+        "/venues — новые места из афиш, которых нет в справочнике\n\n"
         "Решение по каждому событию: опубликовать / правка / скип."
     )
 
@@ -179,6 +181,118 @@ async def cmd_stats(message: Message) -> None:
 @dp.message(Command("queue"))
 async def cmd_queue(message: Message) -> None:
     await send_next(message.chat.id)
+
+
+# ── Новые места: предложить добавить в справочник ──────────────
+def unlisted_venues(limit: int = 15) -> list[tuple[str, int]]:
+    """Названия мест от модели, которых нет в справочнике: (название, сколько).
+
+    Нужно, чтобы «Концерт Холл Мегаполис» не появлялся как новое место каждый
+    раз: человек один раз добавляет, а дальше его ловят алиасы.
+    """
+    with session_scope() as db:
+        rows = db.execute(
+            select(Event.venue_name_raw, func.count())
+            .where(Event.venue_unlisted.is_(True), Event.venue_name_raw.is_not(None))
+            .group_by(Event.venue_name_raw)
+            .order_by(func.count().desc())
+            .limit(limit)
+        ).all()
+    return [(name, count) for name, count in rows if name]
+
+
+def venue_keyboard(names: list[str]) -> InlineKeyboardMarkup:
+    """Кнопки «добавить» на каждое новое место. callback_data ограничен 64 байт."""
+    rows = []
+    for index, name in enumerate(names):
+        label = name if len(name) <= 40 else name[:37] + "…"
+        rows.append(
+            [InlineKeyboardButton(text=f"➕ {label}", callback_data=f"vnew:{index}")]
+        )
+    rows.append([InlineKeyboardButton(text="🔄 Обновить", callback_data="vlist")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def send_venue_list(chat_id: int, *, edit_message_id: int | None = None) -> None:
+    items = unlisted_venues()
+    if not items:
+        text = "Новых мест нет — все заведения из афиш уже в справочнике."
+        keyboard = None
+    else:
+        lines = ["Новые места, которых нет в справочнике:\n"]
+        for name, count in items:
+            lines.append(f"• {name} — {count} соб.")
+        lines.append("\nНажми «➕», чтобы добавить заведение в справочник.")
+        text = "\n".join(lines)
+        keyboard = venue_keyboard([name for name, _ in items])
+
+    bot_instance = bot_for(chat_id)
+    if edit_message_id:
+        await bot_instance.edit_message_text(
+            text, chat_id=chat_id, message_id=edit_message_id, reply_markup=keyboard
+        )
+    else:
+        await bot_instance.send_message(chat_id, text, reply_markup=keyboard)
+
+
+@dp.message(Command("venues"))
+async def cmd_venues(message: Message) -> None:
+    await send_venue_list(message.chat.id)
+
+
+@dp.callback_query(F.data == "vlist")
+async def on_venue_list(callback: CallbackQuery) -> None:
+    await callback.answer()
+    await send_venue_list(
+        callback.message.chat.id, edit_message_id=callback.message.message_id
+    )
+
+
+@dp.callback_query(F.data.startswith("vnew:"))
+async def on_venue_add(callback: CallbackQuery) -> None:
+    """Добавить место в справочник и привязать к нему события."""
+    try:
+        index = int(callback.data.split(":", 1)[1])
+        items = unlisted_venues()
+        if index >= len(items):
+            await callback.answer("Список устарел, нажми «Обновить»", show_alert=True)
+            return
+        name, count = items[index]
+
+        with session_scope() as db:
+            existing = find_venue(db, name)
+            if existing is None:
+                venue = Venue(name=name[:200], city="Липецк")
+                db.add(venue)
+                db.flush()
+                linked = 0
+                for event in db.scalars(
+                    select(Event).where(
+                        Event.venue_name_raw == name, Event.venue_id.is_(None)
+                    )
+                ).all():
+                    event.venue_id = venue.id
+                    linked += 1
+                db.execute(
+                    update(Event)
+                    .where(Event.venue_name_raw == name)
+                    .values(venue_unlisted=False)
+                )
+            else:
+                linked = 0
+                db.execute(
+                    update(Event)
+                    .where(Event.venue_name_raw == name)
+                    .values(venue_unlisted=False, venue_id=existing.id)
+                )
+
+        await callback.answer(f"Добавлено: {name} (событий привязано: {linked})")
+        await send_venue_list(
+            callback.message.chat.id, edit_message_id=callback.message.message_id
+        )
+    except Exception as exc:  # noqa: BLE001 — без answer кнопка «висит»
+        logger.exception("Не удалось добавить заведение")
+        await callback.answer(f"Ошибка: {exc}"[:200], show_alert=True)
 
 
 @dp.callback_query(F.data == "next")

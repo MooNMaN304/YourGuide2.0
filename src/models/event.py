@@ -66,6 +66,11 @@ class Event(Base, TimestampMixin):
     # ── Управление доверием ───────────────────────────────────
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    # Место названо, но в справочнике его нет: человек решает, добавить ли
+    # заведение, а потом нажать «добавить» прямо из бота.
+    venue_unlisted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
 
     status: Mapped[EventStatus] = mapped_column(
         Enum(EventStatus, name="event_status"),

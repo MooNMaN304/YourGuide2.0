@@ -60,12 +60,14 @@ def main() -> int:
 
     add_column_if_missing("venue", "vk_screen_name", "VARCHAR(100)")
     add_column_if_missing("venue", "tg_username", "VARCHAR(100)")
+    add_column_if_missing("venue", "aliases", "VARCHAR(1000)")
     create_index("CREATE INDEX IF NOT EXISTS ix_venue_vk_screen_name ON venue (vk_screen_name)")
     create_index("CREATE INDEX IF NOT EXISTS ix_venue_tg_username ON venue (tg_username)")
 
     # ── Название заведения от модели (даже если его нет в справочнике) ──
     add_column_if_missing("event", "venue_name_raw", "VARCHAR(300)")
     add_column_if_missing("event", "venue_address_raw", "VARCHAR(300)")
+    add_column_if_missing("event", "venue_unlisted", "BOOLEAN NOT NULL DEFAULT 0")
     add_column_if_missing("event", "post_text_override", "TEXT")
     create_index("CREATE INDEX IF NOT EXISTS ix_event_venue_name_raw ON event (venue_name_raw)")
 

@@ -77,6 +77,11 @@ def find_venue(db: Session, name: str | None, city: str = "Липецк") -> Ven
     stem = _name_stem(name)
     for candidate in db.scalars(select(Venue).where(Venue.city == city)).all():
         cand_cf = candidate.name.casefold()
+        # Другие написания: «Концерт Холл Мегаполис», «Мегаполис» -> КРК Мегаполис
+        for alias in venue_aliases(candidate):
+            alias_stem = _name_stem(alias)
+            if alias_stem and alias_stem == stem:
+                return candidate
         # «Концерт Холл Мегаполис» должно найти «КРК Мегаполис» — только если
         # имя заведения целиком есть в строке, не наоборот.
         if cand_cf in name.casefold():
@@ -95,6 +100,13 @@ def find_venue(db: Session, name: str | None, city: str = "Липецк") -> Ven
     return None
 
 
+def venue_aliases(venue: Venue) -> list[str]:
+    """Другие написания места, хранящиеся через «|»."""
+    if not venue.aliases:
+        return []
+    return [part.strip() for part in venue.aliases.split("|") if part.strip()]
+
+
 def _name_stem(name: str | None) -> str:
     """Основа имени для сравнения в разных падежах.
 
@@ -106,15 +118,20 @@ def _name_stem(name: str | None) -> str:
         return ""
     text = name.casefold()
     # Предлоги и слова-обёртки: «в Прачечной», «кафе «Вобла»», «у Буксира»
-    text = re.sub(r"[«»\"'(),]", " ", text)
+    # Кавычки, запятые и апострофы — в пробел: «Больше Чем Бар» и
+    # "Больше Чем Бар" должны дать одну основу.
+    text = re.sub(r"[«»\"\'(),.]", " ", text)
     words = [w for w in text.split() if w not in _VENUE_STOPWORDS]
     if not words:
         return ""
-    word = " ".join(words)
+    # Окончание срезаем только у ПОСЛЕДНЕГО слова: иначе «Больше Чем Бар»
+    # теряло «Чем» (-ем), а «КРК Мегаполис» — ничего лишнего.
+    head, last = words[:-1], words[-1]
     for ending in _VENUE_ENDINGS:
-        if len(word) - len(ending) >= 4 and word.endswith(ending):
-            return word[: -len(ending)]
-    return word
+        if len(last) - len(ending) >= 4 and last.endswith(ending):
+            last = last[: -len(ending)]
+            break
+    return " ".join(head + [last])
 
 
 def _is_past(starts_at, now=None) -> bool:
@@ -265,6 +282,10 @@ def store_event(
         # Только то, что назвала модель. Подстановка источника сюда не идёт:
         # это имя для показа человеку, а не технический ключ дедупа.
         venue_name_raw=displayed_venue[:300] if displayed_venue else None,
+        # Место названо, но в справочнике такого нет — предложим человеку
+        # добавить. Считаем по «показываемому» месту: подстановка источника
+        # не делает место новым.
+        venue_unlisted=bool(displayed_venue) and venue is None,
         venue_address_raw=(event.address or "")[:300] or None,
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,

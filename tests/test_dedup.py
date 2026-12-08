@@ -166,6 +166,40 @@ class TestStoreEventDedup:
         )
         assert event.venue_address_raw == "Заводская площадь, 9"
 
+    def test_alias_matches_same_venue(self, db):
+        """Алиасы: «Концерт Холл Мегаполис» — это «КРК Мегаполис».
+
+        Без них одно место из пяти пабликов превращалось в пять «новых»,
+        и человек разбирал мусор в очереди.
+        """
+        megapolis = Venue(
+            name="КРК Мегаполис",
+            city="Липецк",
+            aliases="Концерт Холл Мегаполис|Мегаполис|Концерт Холл",
+        )
+        db.add(megapolis)
+        db.flush()
+
+        assert find_venue(db, "Концерт Холл Мегаполис").id == megapolis.id
+        assert find_venue(db, "Мегаполис").id == megapolis.id
+
+    def test_unknown_venue_marked_unlisted(self, db, venue):
+        """Место названо, но его нет в справочнике — флаг для экрана /venues."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(venue="Совсем новое место")
+        )
+        assert event.venue_unlisted is True
+        assert event.venue_name_raw == "Совсем новое место"
+
+    def test_known_venue_not_unlisted(self, db, venue):
+        """Известное место новым не считается."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(venue="КРК Мегаполис")
+        )
+        assert event.venue_unlisted is False
+
     def test_two_halls_of_one_library_not_confused(self, db):
         """«Прачечная» и «Библиотека» — разные площадки одного учреждения.
 
