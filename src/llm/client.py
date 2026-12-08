@@ -210,14 +210,28 @@ class LLMClient:
                 raw = json.loads(content)
 
                 # Проверка смысловой целостности: is_event=true обязан прийти
-                # с непустым event. Валидный по типам ответ с event=null —
-                # это не «не событие», а потерянное событие. Ретрай дешевле.
+                # с непустым event. Валидный по типам ответ с event=null — это
+                # либо потерянное событие, либо «событие вроде есть, но
+                # извлечь нечего» (нет даты в тексте). Различаем по reason:
+                # если модель объяснила, почему не извлекла, — повторяться
+                # бессмысленно, она ответит так же и потратит вторые токены.
                 if (
                     isinstance(raw, dict)
                     and raw.get("is_event") is True
                     and not raw.get("event")
                 ):
-                    raise ValueError("is_event=true при пустом event")
+                    if raw.get("reason"):
+                        logger.warning(
+                            "Модель не извлекла событие и объяснила причину: %s",
+                            str(raw.get("reason"))[:160],
+                        )
+                        raw = {
+                            "is_event": False,
+                            "event": None,
+                            "reason": raw.get("reason"),
+                        }
+                    else:
+                        raise ValueError("is_event=true при пустом event")
 
                 parsed = schema.model_validate(raw)
                 return parsed, cost
