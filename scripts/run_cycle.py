@@ -19,7 +19,7 @@ from src.llm.client import LLMClient, LLMError
 from src.llm.prompts import EXTRACTION_SYSTEM
 from src.logger import get_logger, setup_logging
 from src.models import Event, EventStatus, RawItem, RawItemStatus, Source, SourceKind
-from src.pipeline.extract import extract_with_fallback
+from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.prefilter import prefilter
 from src.pipeline.store import store_collected
 from src.schemas.extraction import ExtractionResult
@@ -99,6 +99,7 @@ def main() -> int:
                 result, cost = extract_with_fallback(
                     client,
                     text=f"Дата публикации: {item.published_at}\nТекст:\n{item.raw_text}",
+                    venue_names=known_venue_names(db),
                 )
                 total_cost += float(cost)
                 item.cost_usd = cost

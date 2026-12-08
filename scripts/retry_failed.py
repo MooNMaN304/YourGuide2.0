@@ -20,7 +20,7 @@ from src.db.session import engine, session_scope
 from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
 from src.models import RawItem, RawItemStatus, Source
-from src.pipeline.extract import extract_with_fallback
+from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.source_rules import should_skip_post
 from src.pipeline.store_event import store_event
 
@@ -64,7 +64,9 @@ def main() -> int:
 
             text = f"Дата публикации: {item.published_at}\nТекст:\n{item.raw_text}"
             try:
-                result, cost = extract_with_fallback(client, text=text)
+                result, cost = extract_with_fallback(
+                    client, text=text, venue_names=known_venue_names(db)
+                )
             except LLMError as exc:
                 # Снова не вышло (VPN, лимит) — оставляем FAILED, попробуем позже
                 logger.warning("Повтор не удался для %s: %s", item.external_id, exc)

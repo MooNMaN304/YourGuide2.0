@@ -32,7 +32,7 @@ from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
 from src.models import Event, EventSource, RawItem
 from src.pipeline.categories import normalize_category
-from src.pipeline.extract import extract_with_fallback
+from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.store_event import _category_id, find_venue
 
 logger = get_logger(__name__)
@@ -71,7 +71,9 @@ def main() -> int:
 
             text = f"Дата публикации: {raw.published_at}\nТекст:\n{raw.raw_text}"
             try:
-                result, cost = extract_with_fallback(client, text=text)
+                result, cost = extract_with_fallback(
+                    client, text=text, venue_names=known_venue_names(db)
+                )
             except LLMError as exc:
                 logger.warning("Не удалось пересобрать %r: %s", event.title[:40], exc)
                 failed += 1

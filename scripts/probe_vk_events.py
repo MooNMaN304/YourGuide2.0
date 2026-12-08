@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from src.collectors.vk import VKCollector
 from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
-from src.pipeline.extract import extract_with_fallback
+from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.prefilter import prefilter
 
 logger = get_logger(__name__)
@@ -91,7 +91,9 @@ def main() -> int:
 
             text = f"Дата публикации: {item.published_at}\nТекст:\n{item.text}"
             try:
-                result, cost = extract_with_fallback(client, text=text)
+                result, cost = extract_with_fallback(
+                    client, text=text, venue_names=known_venue_names(db)
+                )
             except LLMError as exc:
                 _append_record(
                     {"key": key, "group": group, "post_id": item.external_id,

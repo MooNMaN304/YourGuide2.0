@@ -26,7 +26,7 @@ from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
 from src.models import RawItem, RawItemStatus, Source, SourceActivity, SourceKind, Venue
 from src.pipeline.dedup import titles_similar
-from src.pipeline.extract import extract_with_fallback
+from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.prefilter import prefilter
 from src.pipeline.source_rules import assess_source, should_skip_post
 from src.pipeline.store import store_collected
@@ -148,7 +148,9 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
 
         text = f"Дата публикации: {item.published_at}\nТекст:\n{item.raw_text}"
         try:
-            result, cost = extract_with_fallback(client, text=text)
+            result, cost = extract_with_fallback(
+                client, text=text, venue_names=known_venue_names(db)
+            )
         except LLMError as exc:
             item.status = RawItemStatus.FAILED
             item.error = str(exc)[:2000]

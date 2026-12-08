@@ -9,25 +9,50 @@
 
 from decimal import Decimal
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from src.config import get_settings
 from src.llm.client import LLMClient, LLMError
-from src.llm.prompts import EXTRACTION_SYSTEM
+from src.llm.prompts import extraction_system
 from src.logger import get_logger
 from src.schemas.extraction import ExtractionResult
 
 logger = get_logger(__name__)
 
 
-def extract_with_fallback(client: LLMClient, *, text: str) -> tuple[ExtractionResult, Decimal]:
-    """Извлечь событие из текста, при провале эскейпив на fallback-модель."""
+def known_venue_names(db: Session) -> list[str]:
+    """Названия заведений из справочника — подсказка модели.
+
+    Отдаём только существующие записи: так модель видит реальные места города
+    и не придумывает вариаций. Пустой справочник — пустой список, промпт
+    останется прежним.
+    """
+    from src.models import Venue
+
+    return [name for name in db.scalars(select(Venue.name)).all() if name]
+
+
+def extract_with_fallback(
+    client: LLMClient,
+    *,
+    text: str,
+    venue_names: list[str] | None = None,
+) -> tuple[ExtractionResult, Decimal]:
+    """Извлечь событие из текста, при провале эскейпив на fallback-модель.
+
+    venue_names — названия заведений из справочника: подсказка модели, чтобы
+    она выбирала существующее место, а не сочиняла («в Прачечной»).
+    """
     settings = get_settings()  # читаем каждый раз: тесты подменяют настройки
+    system = extraction_system(venue_names)
     total_cost = Decimal(0)
     last_error: Exception | None = None
 
     # ── Попытка дешёвой моделью ────────────────────────────────
     try:
         result, cost = client.complete_json(
-            system=EXTRACTION_SYSTEM,
+            system=system,
             user=text,
             schema=ExtractionResult,
             model=settings.extractor_model,
@@ -60,7 +85,7 @@ def extract_with_fallback(client: LLMClient, *, text: str) -> tuple[ExtractionRe
     # ── Попытка более сильной моделью ──────────────────────────
     try:
         result, cost = client.complete_json(
-            system=EXTRACTION_SYSTEM,
+            system=system,
             user=text,
             schema=ExtractionResult,
             model=settings.fallback_model,
