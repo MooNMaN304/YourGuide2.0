@@ -20,16 +20,31 @@ _MONTHS = (
 _WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
 
-def format_when(starts_at: datetime | None) -> str:
-    """'3 декабря, среда, 20:00' — или 'дата уточняется'."""
+def format_when(starts_at: datetime | None, ends_at: datetime | None = None) -> str:
+    """'3 декабря, среда, 20:00' — или 'дата уточняется'.
+
+    Длительное событие — «10 декабря — 19 января»: выставка из одного дня
+    превращалась бы в ложь, и человек прошёл бы мимо, решив, что уже поздно.
+    Год добавляем, только если событие переходит на следующий.
+    """
     if starts_at is None:
         return "дата уточняется"
     day = f"{starts_at.day} {_MONTHS[starts_at.month - 1]}"
     weekday = _WEEKDAYS[starts_at.weekday()]
     # Полночь почти всегда означает «время не указано», а не «ровно в 00:00»
     if starts_at.hour == 0 and starts_at.minute == 0:
-        return f"{day}, {weekday}"
-    return f"{day}, {weekday}, {starts_at:%H:%M}"
+        when = f"{day}, {weekday}"
+    else:
+        when = f"{day}, {weekday}, {starts_at:%H:%M}"
+
+    # Конец нужен, только если событие длится больше дня: для концерта
+    # «3 декабря — 3 декабря» бессмысленно.
+    if ends_at is not None and ends_at.date() > starts_at.date():
+        tail = f"{ends_at.day} {_MONTHS[ends_at.month - 1]}"
+        if ends_at.year != starts_at.year:
+            tail += f" {ends_at.year}"
+        when = f"{when} — {tail}"
+    return when
 
 
 def format_price(event: Event) -> str | None:
@@ -58,7 +73,7 @@ def render_event(event: Event) -> str:
 
     lines = [event.title, ""]
 
-    when = format_when(event.starts_at)
+    when = format_when(event.starts_at, event.ends_at)
     lines.append(f"Когда: {when}")
 
     # Адрес из поста точнее справочника: там сказано, куда идти именно сейчас

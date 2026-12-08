@@ -15,7 +15,7 @@
 import sys
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from src.db.base import Base
 from src.db.session import engine, session_scope
@@ -32,13 +32,16 @@ def main() -> int:
     now = datetime.now(UTC)
 
     with session_scope() as db:
-        # 1. Прошедшие черновики -> expired
+        # 1. Прошедшие черновики -> expired.
+        # Длительное событие прошедшим не считается: выставка с 10 декабря
+        # по 19 января идёт весь январь, и закрывать её раньше времени значит
+        # терять то, что люди как раз ищут.
         expired = db.execute(
             update(Event)
             .where(
                 Event.status == EventStatus.DRAFT,
                 Event.starts_at.is_not(None),
-                Event.starts_at < now,
+                func.coalesce(Event.ends_at, Event.starts_at) < now,
             )
             .values(status=EventStatus.EXPIRED)
         ).rowcount

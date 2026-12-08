@@ -40,9 +40,15 @@ def make_event(
     conf=0.8,
     venue=None,
     address=None,
+    ends_at=None,
 ):
     return ExtractedEvent(
-        title=title, starts_at=when, confidence=conf, venue_name=venue, address=address
+        title=title,
+        starts_at=when,
+        ends_at=ends_at,
+        confidence=conf,
+        venue_name=venue,
+        address=address,
     )
 
 
@@ -288,6 +294,27 @@ class TestStoreEventDedup:
             source_screen_name="v_megapolis",
         )
         assert event.status == EventStatus.EXPIRED
+
+    def test_running_exhibition_is_draft(self, db, venue):
+        """Выставка началась вчера, идёт до января — она не прошедшая.
+
+        Живой случай: «Падал снег» с 10 декабря по 19 января. По starts_at
+        событие «сгорало» на второй день, хотя идёт полтора месяца.
+        """
+        from src.models import EventStatus
+
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(
+                when=datetime(2026, 12, 10),
+                ends_at=datetime(2027, 1, 19),
+                conf=0.95,
+            ),
+            source_screen_name="v_megapolis",
+        )
+        assert event.status == EventStatus.DRAFT
+        assert event.ends_at == datetime(2027, 1, 19)
 
     def test_future_event_is_draft(self, db, venue):
         from src.models import EventStatus

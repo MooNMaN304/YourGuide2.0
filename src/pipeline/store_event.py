@@ -134,10 +134,18 @@ def _name_stem(name: str | None) -> str:
     return " ".join(head + [last])
 
 
-def _is_past(starts_at, now=None) -> bool:
-    """Событие уже прошло (с допуском на «сегодня вечером»)."""
+def _is_past(starts_at, now=None, ends_at=None) -> bool:
+    """Событие уже прошло (с допуском на «сегодня вечером»).
+
+    Для длительных событий смотрим на конец, а не на начало: выставка
+    с 10 декабря по 19 января не «прошла» 11 декабря — она идёт. Без этого
+    `maintain_events` переводил её в EXPIRED на второй день, и человеку
+    в афише было нечего открыть.
+    """
     if starts_at is None:
         return False
+    if ends_at is not None and ends_at > starts_at:
+        starts_at = ends_at
     from datetime import UTC, datetime, timedelta
 
     now = now or datetime.now(UTC)
@@ -305,7 +313,11 @@ def store_event(
         ),
         # Прошедшее событие в афишу не пойдёт: сразу expired, а не draft.
         # Сырьё при этом сохраняется — raw_item и связь остаются.
-        status=EventStatus.EXPIRED if _is_past(event.starts_at) else EventStatus.DRAFT,
+        status=(
+            EventStatus.EXPIRED
+            if _is_past(event.starts_at, ends_at=event.ends_at)
+            else EventStatus.DRAFT
+        ),
     )
     db.add(created)
     db.flush()

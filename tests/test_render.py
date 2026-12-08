@@ -60,6 +60,28 @@ class TestFormatWhen:
     def test_none(self):
         assert format_when(None) == "дата уточняется"
 
+    def test_long_event_shows_range(self):
+        """Выставка 10 декабря — 19 января не выглядит однодневной."""
+        when = format_when(
+            datetime(2026, 12, 10, 0, 0),
+            datetime(2027, 1, 19, 0, 0),
+        )
+        assert when == "10 декабря, четверг — 19 января 2027"
+
+    def test_same_day_end_ignored(self):
+        """Концерт с концом в тот же день не пишет «3 декабря — 3 декабря»."""
+        when = format_when(
+            datetime(2026, 12, 3, 20, 0),
+            datetime(2026, 12, 3, 22, 0),
+        )
+        assert when == "3 декабря, четверг, 20:00"
+
+    def test_render_event_includes_end_date(self):
+        """В самом посте диапазон дат тоже виден."""
+        event = make_event(ends_at=datetime(2027, 1, 19))
+        text = render_event(event)
+        assert "19 января" in text
+
 
 class TestFormatPrice:
     def test_note_wins(self):
