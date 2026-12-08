@@ -28,6 +28,7 @@ from src.db.base import Base
 from src.db.session import engine, session_scope
 from src.logger import get_logger, setup_logging
 from src.models import Event, EventStatus, Post, PostStatus, Venue
+from src.pipeline.dedup import normalize_text
 from src.pipeline.store_event import find_venue
 from src.publishing.render import render_event, render_queue_item
 from src.publishing.tg import PublishError, publish_text
@@ -538,6 +539,27 @@ async def on_edit_text(message: Message, state: FSMContext) -> None:
         )
         if event is None:
             await message.answer("Событие не найдено")
+            return
+        # Если человек прислал ровно то, что бот показал, — он ничего не
+        # изменил. Молча записать тот же текст значит создать видимость
+        # правки: в канал уйдёт старый пост, а человек будет уверен, что
+        # исправил. Лучше сказать прямо и показать выход.
+        current = event.post_text_override or render_event(event)
+        if normalize_text(text) == normalize_text(current):
+            await message.answer(
+                "Текст не изменился — сохранять нечего.\n\n"
+                "Если хочешь поправить формулировки, нажми ✏️ и выбери "
+                "«🤖 Попросить ИИ»: напиши, что поменять, своими словами.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="✏️ Поправить снова", callback_data=f"edit:{event_id}"
+                            )
+                        ]
+                    ]
+                ),
+            )
             return
         # Правка заменяет весь текст поста, а не только описание:
         # в канал уйдёт ровно то, что человек написал.
