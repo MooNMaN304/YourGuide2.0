@@ -126,18 +126,32 @@ def job_daily_report() -> None:
 def build_scheduler() -> BlockingScheduler:
     scheduler = BlockingScheduler(timezone="Europe/Moscow")
 
+    # Днём — раз в час: афиши выходят в рабочее время, и пост должен попасть
+    # в бота быстро. Ночью (0-7) — раз в 4 часа: в Липецке в это время никто
+    # не постит, а пустой запрос к VK всё равно занимает квоту API.
+    # С 8:00 до 23:59 — каждый час; в 0:00, 4:00 — проверка ночных постов.
     scheduler.add_job(
         job_collect,
-        IntervalTrigger(minutes=settings.COLLECT_INTERVAL_MIN),
-        id="collect",
+        CronTrigger(minute=0, hour="8-23"),
+        id="collect_day",
         max_instances=1,  # второй сбор не стартует, пока идёт первый
         coalesce=True,  # пропущенные запуски не копятся в очередь
         misfire_grace_time=600,
     )
+    scheduler.add_job(
+        job_collect,
+        CronTrigger(minute=0, hour="0,4"),
+        id="collect_night",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=1800,
+    )
 
     scheduler.add_job(
         job_alerts,
-        CronTrigger(minute=5),  # через 5 минут после начала часа — после сбора
+        # Через 5 минут после дневного сбора: ночью будить человека алертом
+        # о мёртвом паблике незачем, он подождёт утра.
+        CronTrigger(minute=5, hour="8-23"),
         id="alerts",
         max_instances=1,
         coalesce=True,
