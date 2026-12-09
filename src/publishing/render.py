@@ -48,11 +48,21 @@ def clean_description(text: str | None, limit: int = DESCRIPTION_LIMIT) -> str:
     cleaned = cleaned.strip(" \n,;—-")
 
     if limit and len(cleaned) > limit:
-        # Ищем конец предложения в последней трети — чтобы не резать на полуфразе
+        # Режем по границе предложения, иначе по строке-абзацу, иначе
+        # по последнему пробелу — но только если он после последней
+        # открывающей скобки: иначе получалось «по телефону +7 (».
         cut = cleaned.rfind(". ", 0, limit)
         if cut < limit * 0.6:
-            cut = cleaned.rfind(" ", 0, limit)
-        cleaned = cleaned[:cut].rstrip(" ,;:—") + "…"
+            cut = cleaned.rfind("\n", 0, limit)
+        if cut < limit * 0.6:
+            cut = cleaned.rfind(
+                " ",
+                max(limit // 3, cleaned.rfind("(", 0, limit) + 1),
+                limit,
+            )
+        if cut <= 0:
+            cut = limit
+        cleaned = cleaned[:cut].rstrip(" ,;:—(") + "…"
     return cleaned
 
 # Русские месяцы в родительном падеже — для «3 декабря»

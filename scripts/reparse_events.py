@@ -158,8 +158,12 @@ def main() -> int:
                 changes.append(f"место: {event.venue_name_raw!r} -> {ev.venue_name!r}")
                 event.venue_name_raw = ev.venue_name[:300]
                 venue = find_venue(db, ev.venue_name)
-                if venue is not None:
-                    event.venue_id = venue.id
+                # Не нашли — снимаем старую привязку. Иначе «Драматический
+                # театр на Соколе» оставался привязан к «Кафе Театро»:
+                # совпало слово «театр» при прошлой записи, а теперь
+                # название у события верное, а адрес — от чужого кафе.
+                event.venue_id = venue.id if venue is not None else None
+                event.venue_unlisted = venue is None
             if ev.description and ev.description != event.description:
                 changes.append("описание")
                 event.description = ev.description
