@@ -51,6 +51,16 @@ def _same_event(a: Event, b: Event) -> bool:
     # Разные заведения — разные события.
     if a.venue_id and b.venue_id and a.venue_id != b.venue_id:
         return False
+
+    # Хотя бы одна привязка обязана совпадать. Без даты И без места любые два
+    # события «похожи»: «Посиделка» и «Хоровод» — оба про традиции России,
+    # и склейка уводила выставку в кулинарный вечер. Ложная склейка хуже
+    # дубля: дубль человек увидит и скипнет, а потерянное событие — нет.
+    same_day = bool(a.starts_at and b.starts_at)
+    same_venue = bool(a.venue_id and b.venue_id)
+    if not (same_day or same_venue):
+        return False
+
     if normalize_text(a.title) == normalize_text(b.title):
         return True
     if _is_same_title_extended(a.title, b.title):
