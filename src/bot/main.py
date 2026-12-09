@@ -16,6 +16,8 @@ import uuid
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -853,7 +855,12 @@ async def main() -> None:
         logger.error("ADMIN_CHAT_ID не задан в .env")
         return
 
-    bot = Bot(token=settings.BOT_TOKEN)
+    # HTML по умолчанию: карточки событий размечены <b> и <i>, а без
+    # parse_mode Telegram показывает теги как текст.
+    bot = Bot(
+        token=settings.BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
     global _bot
     _bot = bot
     me = await bot.get_me()
