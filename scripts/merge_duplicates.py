@@ -1,16 +1,20 @@
 """Склейка дублей, которые уже лежат в базе.
 
 Дедуп работает только при создании события: всё, что попало в базу до
-появления правил, остаётся копиями. Скрипт находит пары по тем же
-признакам, что и store_event, и сливает их в самое полное событие.
+появления правил, остаётся копиями (выставка «Хоровод» лежала пятью
+записями из пяти пабликов).
 
-    python -m scripts.merge_duplicates            # показать
-    python -m scripts.merge_duplicates --apply    # склеить
+Скрипт идёт по событиям и для каждого ищет уже принятую «каноническую»
+запись. Совпало — сливает в неё связи и помечает копию отклонённой.
+Записи без даты тоже участвуют: иначе выставку не склеить, а дату ей
+всё равно не поставить.
+
+    python -m scripts.merge_duplicates
+    python -m scripts.merge_duplicates --apply
 """
 
 import argparse
 import sys
-from collections import defaultdict
 
 from sqlalchemy import select
 
@@ -18,20 +22,40 @@ from src.db.base import Base
 from src.db.session import engine, session_scope
 from src.logger import get_logger, setup_logging
 from src.models import Event, EventSource
-from src.pipeline.store_event import _is_same_title_extended, _texts_share_topic
+from src.pipeline.store_event import (
+    _is_same_title_extended,
+    _texts_share_topic,
+    normalize_text,
+)
 
 logger = get_logger(__name__)
 
 
-def _score(event: Event) -> tuple:
-    """Насколько запись полна: дата, диапазон, цена, описание, место."""
-    return (
-        event.ends_at is not None,
-        event.price_min is not None,
-        bool(event.venue_id),
-        len(event.description or ""),
-        len(event.source_url or ""),
-    )
+def _fullness(event: Event) -> int:
+    """Насколько запись полна: дата, диапазон, цена, описание, место, ссылка."""
+    score = 0
+    score += 100 if event.starts_at else 0
+    score += 50 if event.ends_at else 0
+    score += 30 if event.price_min is not None else 0
+    score += 20 if event.venue_id else 0
+    score += 10 if event.description else 0
+    score += 5 if event.source_url else 0
+    return score
+
+
+def _same_event(a: Event, b: Event) -> bool:
+    """Одно событие, пришедшее из разных пабликов."""
+    # Разные даты — разные события (один бар, два разных вечера).
+    if a.starts_at and b.starts_at and a.starts_at.date() != b.starts_at.date():
+        return False
+    # Разные заведения — разные события.
+    if a.venue_id and b.venue_id and a.venue_id != b.venue_id:
+        return False
+    if normalize_text(a.title) == normalize_text(b.title):
+        return True
+    if _is_same_title_extended(a.title, b.title):
+        return True
+    return _texts_share_topic(a.description, b.description)
 
 
 def main() -> int:
@@ -42,59 +66,53 @@ def main() -> int:
     setup_logging()
     Base.metadata.create_all(engine)
 
-    merged = 0
     with session_scope() as db:
         events = list(
-            db.scalars(
-                select(Event).where(Event.status.in_(["draft", "approved"]))
-            ).all()
+            db.scalars(select(Event).where(Event.status.in_(["draft", "approved"]))).all()
         )
-        # Группируем по дню: пара имеет смысл только внутри одного дня.
-        # События без даты тоже группируем — по названию и месту: выставку
-        # из пяти пабликов иначе не склеить, а дату ей всё равно не поставить.
-        by_day: dict[tuple, list[Event]] = defaultdict(list)
-        for ev in events:
-            day = ev.starts_at.date() if ev.starts_at else None
-            by_day[(day, ev.venue_id)].append(ev)
+        print(f"Событий к проверке: {len(events)}\n")
 
-        for (_day, _venue), group in by_day.items():
-            if len(group) < 2:
+        canon: list[Event] = []
+        plan: list[tuple[Event, Event]] = []
+
+        for event in events:
+            target = next((c for c in canon if _same_event(event, c)), None)
+            if target is None:
+                canon.append(event)
                 continue
-            for i, a in enumerate(group):
-                for b in group[i + 1 :]:
-                    # status — enum EventStatus, сравнение со строкой даёт True
-                    # всегда: копии проходили мимо склейки.
-                    if a.status.value != "DRAFT" or b.status.value != "DRAFT":
-                        continue
-                    same = _is_same_title_extended(a.title, b.title) or _texts_share_topic(
-                        a.description, b.description
-                    )
-                    if not same:
-                        continue
-                    keep, drop = (a, b) if _score(a) >= _score(b) else (b, a)
-                    print(f"СКЛЕЙКА: {drop.title[:45]!r} -> {keep.title[:45]!r}")
-                    for link in db.scalars(
-                        select(EventSource).where(EventSource.event_id == drop.id)
-                    ).all():
-                        exists = db.scalar(
-                            select(EventSource).where(
-                                EventSource.event_id == keep.id,
-                                EventSource.raw_item_id == link.raw_item_id,
-                            )
-                        )
-                        if exists is None:
-                            link.event_id = keep.id
-                    if args.apply:
-                        drop.status = "REJECTED"
-                    merged += 1
-                    if drop in group:
-                        group.remove(drop)
+            # Оставляем более полную запись; копию помечаем к слиянию.
+            if _fullness(event) > _fullness(target):
+                canon.remove(target)
+                canon.append(event)
+                plan.append((target, event))
+            else:
+                plan.append((event, target))
+
+        for drop, keep in plan:
+            print(f"СКЛЕЙКА: {drop.title[:44]!r}")
+            print(f"     в:  {keep.title[:44]!r}")
 
         if not args.apply:
-            print("\nПоказан план. Склеить: добавь --apply")
+            print(f"\nК склейке: {len(plan)}. Записать: добавь --apply")
             db.rollback()
-        else:
-            print(f"\nСклеено: {merged}")
+            return 0
+
+        for drop, keep in plan:
+            for link in db.scalars(
+                select(EventSource).where(EventSource.event_id == drop.id)
+            ).all():
+                exists = db.scalar(
+                    select(EventSource).where(
+                        EventSource.event_id == keep.id,
+                        EventSource.raw_item_id == link.raw_item_id,
+                    )
+                )
+                if exists is None:
+                    link.event_id = keep.id
+            drop.status = "REJECTED"
+            drop.needs_review = False
+
+        print(f"\nСклеено: {len(plan)}")
     return 0
 
 
