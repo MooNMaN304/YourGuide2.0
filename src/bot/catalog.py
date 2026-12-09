@@ -143,10 +143,30 @@ def calendar_keyboard(year: int, month: int, *, marked: set[int]) -> InlineKeybo
     rows.append(
         [
             InlineKeyboardButton(text="Лента", callback_data="feed:0"),
-            InlineKeyboardButton(text="Сегодня", callback_data="today"),
+            InlineKeyboardButton(text="Неделя", callback_data="week"),
         ]
     )
+    # Если есть события с датой только на картинке — даём вход, чтобы
+    # человек про них знал, а не натыкался случайно.
+    nodate = _count_without_date()
+    if nodate:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"Без даты · {nodate}", callback_data="nodate"
+                )
+            ]
+        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _count_without_date() -> int:
+    with session_scope() as db:
+        return db.scalar(
+            select(func.count())
+            .select_from(Event)
+            .where(Event.status == EventStatus.DRAFT, Event.starts_at.is_(None))
+        ) or 0
 
 
 def calendar_text(year: int, month: int, marked: set[int]) -> str:
@@ -357,6 +377,102 @@ def feed_events(*, slug: str | None = None, offset: int = 0, limit: int = FEED_P
             )
         rows = db.scalars(query.order_by(Event.starts_at).offset(offset).limit(limit)).all()
         return list(rows)
+
+
+def week_events(days: int = 7) -> list[Event]:
+    """События на ближайшую неделю — по дням."""
+    start = datetime.combine(_today(), datetime.min.time())
+    end = start + timedelta(days=days)
+    with session_scope() as db:
+        return list(
+            db.scalars(
+                select(Event)
+                .options(selectinload(Event.venue), selectinload(Event.category))
+                .where(
+                    Event.status.in_(
+                        [EventStatus.DRAFT, EventStatus.APPROVED, EventStatus.PUBLISHED]
+                    ),
+                    Event.starts_at.is_not(None),
+                    Event.starts_at < end,
+                    (Event.ends_at.is_(None)) | (Event.ends_at >= start),
+                )
+                .order_by(Event.starts_at)
+            ).all()
+        )
+
+
+def week_text(events: list[Event]) -> str:
+    """Неделя вперёд: заголовок дня, затем события это��о дня."""
+    if not events:
+        return "<b>Неделя</b>\n\nНа эту неделю событий нет."
+    blocks: list[str] = []
+    current = None
+    for event in events:
+        day = event.starts_at.date()
+        if day != current:
+            current = day
+            if blocks:
+                blocks.append("")
+            blocks.append(f"<b>{day.day} {_MONTHS_GEN[day.month - 1]}, {_weekday(day)}</b>")
+        when = f"{event.starts_at:%H:%M}" if (event.starts_at.hour or event.starts_at.minute) else "весь день"
+        venue = event.venue.name if event.venue is not None else event.venue_name_raw
+        line = f"  {when} — {_escape(event.title)}"
+        if venue:
+            line += f" · {_escape(venue)}"
+        blocks.append(line)
+    return "\n".join(blocks)
+
+
+def events_without_date(limit: int = 20) -> list[Event]:
+    """События, где дату не из чего взять.
+
+    Афиша на картинке — текст поста даты не содержит. Такие не попадают
+    в ленту (там нужна дата), но и терять их нельзя: человек открывает
+    «Без даты» и решает — уточнить по ссылке или скипнуть.
+    """
+    with session_scope() as db:
+        return list(
+            db.scalars(
+                select(Event)
+                .options(selectinload(Event.venue), selectinload(Event.category))
+                .where(Event.status == EventStatus.DRAFT, Event.starts_at.is_(None))
+                .order_by(Event.created_at.desc())
+                .limit(limit)
+            ).all()
+        )
+
+
+def without_date_text(events: list[Event]) -> str:
+    if not events:
+        return "<b>Без даты</b>\n\nТаких событий нет."
+    blocks = [
+        "<b>Без даты</b>",
+        "",
+        "Дата есть только на картинке-афише, в тексте поста её нет."
+        " Открой событие и проверь источник.",
+        "",
+    ]
+    for number, event in enumerate(events, 1):
+        venue = event.venue.name if event.venue is not None else event.venue_name_raw
+        blocks.append(f"<b>{number}.</b> {_escape(event.title)}")
+        if venue:
+            blocks.append(f"   {_escape(venue)}")
+        blocks.append("")
+    return "\n".join(blocks).strip()
+
+
+def without_date_keyboard(events: list[Event]) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{i}. {(e.title[:26] + '…') if len(e.title) > 26 else e.title}",
+                callback_data=f"ev:{e.id}",
+            )
+        ]
+        for i, e in enumerate(events, 1)
+    ]
+    rows.append([InlineKeyboardButton(text="На главную", callback_data="home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def event_card(event: Event) -> str:

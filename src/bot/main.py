@@ -40,10 +40,16 @@ from src.bot.catalog import (
     event_card,
     event_keyboard,
     events_on_day,
+    events_without_date,
     feed_events,
     feed_keyboard,
     feed_text,
+    week_events,
+    week_text,
+    without_date_keyboard,
+    without_date_text,
 )
+from src.bot.quality import quality_report
 from src.config import settings
 from src.db.base import Base
 from src.db.session import engine, session_scope
@@ -256,6 +262,31 @@ async def on_calendar(callback: CallbackQuery) -> None:
     )
 
 
+@dp.callback_query(F.data == "week")
+async def on_week(callback: CallbackQuery) -> None:
+    """Неделя вперёд — кнопка с главного."""
+    await callback.answer()
+    await callback.message.edit_text(
+        week_text(week_events()),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="На главную", callback_data="home")]]
+        ),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.callback_query(F.data == "nodate")
+async def on_without_date(callback: CallbackQuery) -> None:
+    """События без даты: дату не из чего взять, решает человек."""
+    await callback.answer()
+    events = events_without_date()
+    await callback.message.edit_text(
+        without_date_text(events),
+        reply_markup=without_date_keyboard(events),
+        disable_web_page_preview=True,
+    )
+
+
 @dp.callback_query(F.data == "today")
 async def on_today(callback: CallbackQuery) -> None:
     """Сегодняшние события — самая частая кнопка на главном."""
@@ -390,6 +421,24 @@ async def cmd_day(message: Message) -> None:
     await message.answer(
         day_text(today, events_on_day(today)),
         reply_markup=day_keyboard(today),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.message(Command("audit"))
+async def cmd_audit(message: Message) -> None:
+    """Сколько событий готово к публикации, а сколько с проблемами."""
+    await message.answer(quality_report())
+
+
+@dp.message(Command("week"))
+async def cmd_week(message: Message) -> None:
+    """Что будет на неделю вперёд."""
+    await message.answer(
+        week_text(week_events()),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="На главную", callback_data="home")]]
+        ),
         disable_web_page_preview=True,
     )
 
