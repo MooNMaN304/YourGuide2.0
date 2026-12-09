@@ -404,13 +404,29 @@ def week_events(days: int = 7) -> list[Event]:
 
 
 def week_text(events: list[Event]) -> str:
-    """Неделя вперёд: заголовок дня, затем события это��о дня."""
+    """Неделя вперёд: заголовок дня, затем события этого дня.
+
+    Прошедшие дни отбрасываем: старты бывают в прошлом (событие уже идёт),
+    и без фильтра неделя начиналась с понедельника недельной давности.
+    """
+    today = _today()
+    events = [
+        e
+        for e in events
+        if e.starts_at is not None
+        and (
+            e.starts_at.date() >= today
+            or (e.ends_at is not None and e.ends_at.date() >= today)
+        )
+    ]
     if not events:
         return "<b>Неделя</b>\n\nНа эту неделю событий нет."
     blocks: list[str] = []
     current = None
     for event in events:
-        day = event.starts_at.date()
+        # День показа: для идущего фестиваля — сегодня, а не день открытия
+        start_day = event.starts_at.date()
+        day = start_day if start_day >= today else today
         if day != current:
             current = day
             if blocks:
