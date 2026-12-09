@@ -69,6 +69,16 @@ class TestFormatWhen:
         # Многодневное — только диапазон, без времени и дня недели
         assert when == "10 декабря – 19 января 2027"
 
+    def test_long_description_cut_at_sentence(self):
+        """Простыня обрезается по концу предложения, а не посреди слова."""
+        from src.publishing.render import clean_description
+
+        text = ("Первое предложение про выставку. " * 3) + ("Ещё одно. " * 40)
+        cleaned = clean_description(text)
+        assert len(cleaned) <= 610
+        assert "Первое предложение" in cleaned
+        assert cleaned.endswith(("…", "."))
+
     def test_description_strips_links_and_tags(self):
         """Ссылки, хэштеги и упоминания в описании — мусор для афиши."""
         from src.publishing.render import clean_description

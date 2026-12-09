@@ -24,8 +24,17 @@ _DESC_NOISE = re.compile(
 )
 
 
-def clean_description(text: str | None) -> str:
-    """Описание без ссылок, хэштегов и упоминаний."""
+#: Сколько символов описания влезает в пост и остаётся читаемым.
+DESCRIPTION_LIMIT = 600
+
+
+def clean_description(text: str | None, limit: int = DESCRIPTION_LIMIT) -> str:
+    """Описание для афиши: без ссылок, тегов и лишней длины.
+
+    Длинное перечисление («лекторий, конные прогулки, турниры, мистерия…»)
+    в посте превращается в простыню, которую никто не читает. Обрезаем по
+    границе предложения, а не посреди слова.
+    """
     if not text:
         return ""
     cleaned = _DESC_NOISE.sub(" ", text)
@@ -33,7 +42,15 @@ def clean_description(text: str | None) -> str:
     cleaned = re.sub(r"\(\s*\)|\[\s*\]", " ", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip(" \n,;—-")
+    cleaned = cleaned.strip(" \n,;—-")
+
+    if limit and len(cleaned) > limit:
+        # Ищем конец предложения в последней трети — чтобы не резать на полуфразе
+        cut = cleaned.rfind(". ", 0, limit)
+        if cut < limit * 0.6:
+            cut = cleaned.rfind(" ", 0, limit)
+        cleaned = cleaned[:cut].rstrip(" ,;:—") + "…"
+    return cleaned
 
 # Русские месяцы в родительном падеже — для «3 декабря»
 _MONTHS = (
