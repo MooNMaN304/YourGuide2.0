@@ -161,11 +161,11 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         stats["cost"] += cost
         item.cost_usd = cost
 
-        if not result.is_event or result.event is None:
-            # is_event=true без event — поломка схемы, а не «не событие».
+        if not result.is_event or not result.events:
+            # is_event=true без событий — поломка схемы, а не «не событие».
             if result.is_event:
                 item.status = RawItemStatus.FAILED
-                item.error = "LLM: is_event=true, но event пустой"
+                item.error = "LLM: is_event=true, но список событий пуст"
                 stats["failed"] += 1
             else:
                 item.status = RawItemStatus.SKIPPED
@@ -173,21 +173,36 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
                 stats["skipped"] += 1
             continue
 
-        event, created = store_event(
-            db,
-            raw_item=item,
-            event=result.event,
-            source_screen_name=source.external_id,
-            review_threshold=settings.CONFIDENCE_REVIEW_THRESHOLD,
-        )
+        # Один пост может описывать серию: «12 декабря обвесы, 13 декабря
+        # пряники» в разных кофейнях. Модель возвращает их списком, и каждое
+        # сохраняем отдельным событием — иначе второе уезжает в описание
+        # мусором и теряется.
+        created_any = False
+        for extracted in result.events:
+            event, created = store_event(
+                db,
+                raw_item=item,
+                event=extracted,
+                source_screen_name=source.external_id,
+                review_threshold=settings.CONFIDENCE_REVIEW_THRESHOLD,
+            )
+            created_any = created_any or created
+            if created:
+                stats["events_new"] += 1
+                logger.info(
+                    "  + %r | %s | conf=%.2f",
+                    event.title[:50],
+                    event.starts_at,
+                    event.confidence,
+                )
+            else:
+                stats["events_merged"] += 1
+                logger.info("  = дубль %r склеен", event.title[:50])
+
         item.status = RawItemStatus.PROCESSED
-        if created:
-            stats["events_new"] += 1
-            logger.info("  + %r | %s | conf=%.2f", event.title[:50],
-                        event.starts_at, event.confidence)
-        else:
-            stats["events_merged"] += 1
-            logger.info("  = дубль %r склеен", event.title[:50])
+        if not created_any:
+            stats.setdefault("all_dupes", 0)
+            stats["all_dupes"] += 1
 
     return stats
 

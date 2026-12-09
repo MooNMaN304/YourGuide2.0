@@ -35,11 +35,13 @@ def make_result(confidence: float, *, starts_at=None) -> ExtractionResult:
     """Событие с датой по умолчанию: без даты срабатывает другое правило."""
     return ExtractionResult(
         is_event=True,
-        event=ExtractedEvent(
-            title="Концерт в филармонии",
-            confidence=confidence,
-            starts_at=starts_at,
-        ),
+        events=[
+            ExtractedEvent(
+                title="Концерт в филармонии",
+                confidence=confidence,
+                starts_at=starts_at,
+            )
+        ],
     )
 
 

@@ -128,4 +128,4 @@ def test_request_carries_json_schema(monkeypatch):
     fmt = sent[0]["response_format"]
     assert fmt["type"] == "json_schema"
     assert fmt["json_schema"]["strict"] is True
-    assert "event" in fmt["json_schema"]["schema"]["properties"]
+    assert "events" in fmt["json_schema"]["schema"]["properties"]

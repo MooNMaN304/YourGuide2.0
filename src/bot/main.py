@@ -42,6 +42,7 @@ from src.bot.catalog import (
     events_on_day,
     feed_events,
     feed_keyboard,
+    feed_text,
 )
 from src.config import settings
 from src.db.base import Base

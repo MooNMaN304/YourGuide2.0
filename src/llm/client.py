@@ -215,10 +215,15 @@ class LLMClient:
                 # извлечь нечего» (нет даты в тексте). Различаем по reason:
                 # если модель объяснила, почему не извлекла, — повторяться
                 # бессмысленно, она ответит так же и потратит вторые токены.
+                # Старая форма ответа: поле event вместо списка events.
+                if isinstance(raw, dict) and "event" in raw and "events" not in raw:
+                    single = raw.pop("event")
+                    raw["events"] = [single] if single else []
+
                 if (
                     isinstance(raw, dict)
                     and raw.get("is_event") is True
-                    and not raw.get("event")
+                    and not raw.get("events")
                 ):
                     if raw.get("reason"):
                         logger.warning(
@@ -227,7 +232,7 @@ class LLMClient:
                         )
                         raw = {
                             "is_event": False,
-                            "event": None,
+                            "events": [],
                             "reason": raw.get("reason"),
                         }
                     else:
