@@ -15,7 +15,7 @@ import calendar
 from datetime import UTC, date, datetime, timedelta
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 
 from src.db.session import session_scope
@@ -166,10 +166,14 @@ def events_on_day(day: date, limit: int = DAY_LIMIT) -> list[Event]:
             .where(
                 Event.status.in_([EventStatus.DRAFT, EventStatus.APPROVED, EventStatus.PUBLISHED]),
                 Event.starts_at.is_not(None),
-                # Началось не позже конца дня…
+                # Началось не позже конца этого дня…
                 Event.starts_at <= end,
-                # …и не закончилось раньше его начала
-                (Event.ends_at.is_(None)) | (Event.ends_at >= start),
+                # …и идёт в этот день. Событие без конца живёт один день:
+                # концерт 9 декабря не должен висеть 10-го и 11-го.
+                or_(
+                    and_(Event.ends_at.is_not(None), Event.ends_at >= start),
+                    and_(Event.ends_at.is_(None), Event.starts_at >= start),
+                ),
             )
             .order_by(Event.starts_at)
             .limit(limit)
