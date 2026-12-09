@@ -13,6 +13,7 @@
 """
 
 import uuid
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -23,6 +24,20 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
+from src.bot.catalog import (
+    _today,
+    calendar_keyboard,
+    calendar_text,
+    categories,
+    categories_keyboard,
+    day_card,
+    day_keyboard,
+    day_text,
+    days_with_events,
+    events_on_day,
+    feed_events,
+    feed_keyboard,
+)
 from src.config import settings
 from src.db.base import Base
 from src.db.session import engine, session_scope
@@ -154,14 +169,19 @@ def daily_cost() -> float:
 
 
 # ── Обработчики ────────────────────────────────────────────────
-@dp.message(Command("start"))
-async def cmd_start(message: Message) -> None:
+@dp.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    """Справка по командам."""
     await message.answer(
         "YourGuide 2.0 — Афиша Липецка.\n\n"
+        "Для тех, кто читает:\n"
+        "/home — календарь событий\n"
+        "/day — события сегодня\n"
+        "/list — лента ближайших\n\n"
+        "Для тебя как редактора:\n"
         "/queue — события на утверждение\n"
         "/stats — что в базе и сколько потрачено\n"
-        "/venues — новые места из афиш, которых нет в справочнике\n\n"
-        "Решение по каждому событию: опубликовать / правка / скип."
+        "/venues — новые места, которых нет в справочнике"
     )
 
 
@@ -183,6 +203,147 @@ async def cmd_stats(message: Message) -> None:
 @dp.message(Command("queue"))
 async def cmd_queue(message: Message) -> None:
     await send_next(message.chat.id)
+
+
+# ── Афиша: календарь, день, лента ─────────────────────────────
+@dp.message(Command("start"))
+@dp.message(Command("home"))
+async def cmd_home(message: Message) -> None:
+    """Главный экран: календарь месяца с отметками дней."""
+    today = _today()
+    await message.answer(
+        calendar_text(today.year, today.month, days_with_events(today.year, today.month)),
+        reply_markup=calendar_keyboard(
+            today.year, today.month, marked=days_with_events(today.year, today.month)
+        ),
+    )
+
+
+@dp.callback_query(F.data == "home")
+async def on_home(callback: CallbackQuery) -> None:
+    await callback.answer()
+    today = _today()
+    marked = days_with_events(today.year, today.month)
+    await callback.message.edit_text(
+        calendar_text(today.year, today.month, marked),
+        reply_markup=calendar_keyboard(today.year, today.month, marked=marked),
+    )
+
+
+@dp.callback_query(F.data.startswith("cal:"))
+async def on_calendar(callback: CallbackQuery) -> None:
+    """Переключение месяца и возврат к календарю с экрана дня."""
+    await callback.answer()
+    _, year_s, month_s, action = callback.data.split(":")
+    year, month = int(year_s), int(month_s)
+    if action in ("prev", "next"):
+        step = -1 if action == "prev" else 1
+        month += step
+        if month < 1:
+            year, month = year - 1, 12
+        elif month > 12:
+            year, month = year + 1, 1
+    marked = days_with_events(year, month)
+    await callback.message.edit_text(
+        calendar_text(year, month, marked),
+        reply_markup=calendar_keyboard(year, month, marked=marked),
+    )
+
+
+@dp.callback_query(F.data.startswith("day:"))
+async def on_day(callback: CallbackQuery) -> None:
+    """Экран дня: события по времени, стрелки на соседние дни."""
+    await callback.answer()
+    raw = callback.data.split(":", 1)[1]
+    try:
+        day = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        await callback.answer("Дата не распознана", show_alert=True)
+        return
+    events = events_on_day(day)
+    await callback.message.edit_text(
+        day_text(day, events),
+        reply_markup=day_keyboard(day),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.callback_query(F.data == "cats")
+async def on_categories(callback: CallbackQuery) -> None:
+    await callback.answer()
+    await callback.message.edit_text(
+        "🏷 Категории\n\nВыбери, что интересно.",
+        reply_markup=categories_keyboard(),
+    )
+
+
+@dp.callback_query(F.data.startswith("cat:"))
+async def on_category(callback: CallbackQuery) -> None:
+    """Лента одной категории."""
+    await callback.answer()
+    slug = callback.data.split(":", 1)[1]
+    events = feed_events(slug=slug, offset=0)
+    title = next((c.name for c in categories() if c.slug == slug), slug)
+    text = _feed_text(title, events)
+    await callback.message.edit_text(
+        text,
+        reply_markup=feed_keyboard(
+            slug=slug, offset=0, has_more=len(events) == FEED_PAGE
+        ),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.callback_query(F.data.startswith("feed:"))
+async def on_feed(callback: CallbackQuery) -> None:
+    """Лента всех событий с подгрузкой по 10."""
+    await callback.answer()
+    offset = int(callback.data.split(":", 1)[1])
+    events = feed_events(offset=offset)
+    text = _feed_text("Ближайшие события", events)
+    await callback.message.edit_text(
+        text,
+        reply_markup=feed_keyboard(slug=None, offset=offset, has_more=len(events) == FEED_PAGE),
+        disable_web_page_preview=True,
+    )
+
+
+def _feed_text(title: str, events) -> str:
+    if not events:
+        return f"<b>{title}</b>\n\nЗдесь пока пусто."
+    blocks = [f"<b>{title}</b>", ""]
+    for event in events:
+        blocks.append(day_card(event, with_day=True))
+        blocks.append("")
+    return "\n".join(blocks).strip()
+
+
+@dp.callback_query(F.data == "noop")
+async def on_noop(callback: CallbackQuery) -> None:
+    """Пустые ячейки календаря: отвечаем, чтобы часики не крутились."""
+    await callback.answer()
+
+
+@dp.message(Command("day"))
+async def cmd_day(message: Message) -> None:
+    """События на сегодня — для тех, кто не любит жать кнопки."""
+    today = _today()
+    await message.answer(
+        day_text(today, events_on_day(today)),
+        reply_markup=day_keyboard(today),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.message(Command("list"))
+async def cmd_list(message: Message) -> None:
+    """Лента ближайших событий."""
+    events = feed_events(offset=0)
+    await message.answer(
+        _feed_text("Ближайшие события", events),
+        reply_markup=feed_keyboard(slug=None, offset=0, has_more=len(events) == FEED_PAGE),
+        disable_web_page_preview=True,
+    )
 
 
 # ── Новые места: предложить добавить в справочник ──────────────
