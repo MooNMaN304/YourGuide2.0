@@ -21,6 +21,7 @@ from sqlalchemy.orm import selectinload
 from src.db.session import session_scope
 from src.logger import get_logger
 from src.models import Category, Event, EventStatus
+from src.publishing.render import clean_description, format_price, format_when
 
 logger = get_logger(__name__)
 
@@ -123,10 +124,19 @@ def calendar_keyboard(year: int, month: int, *, marked: set[int]) -> InlineKeybo
     if week:
         rows.append(week + [InlineKeyboardButton(text=" ", callback_data="noop")] * (7 - len(week)))
 
+    # Категории прямо с главного: в макете это пилюли над календарём,
+    # в боте — строки кнопок. Не заставляем идти в «Лента → Категории».
+    top_cats = [c for c in categories()][:6]
+    cat_buttons = [
+        InlineKeyboardButton(text=c.name, callback_data=f"cat:{c.slug}") for c in top_cats
+    ]
+    for i in range(0, len(cat_buttons), 2):
+        rows.append(cat_buttons[i : i + 2])
+
     rows.append(
         [
-            InlineKeyboardButton(text="📋 Лента", callback_data="feed:0"),
-            InlineKeyboardButton(text="🏠 Главная", callback_data="home"),
+            InlineKeyboardButton(text="Лента", callback_data="feed:0"),
+            InlineKeyboardButton(text="Сегодня", callback_data="today"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -143,7 +153,7 @@ def calendar_text(year: int, month: int, marked: set[int]) -> str:
     else:
         noun = "дней"
     lines = [
-        "🎭 События Липецка",
+        "События Липецка",
         "",
         f"{_MONTHS_NOM_PREP[month - 1].capitalize()} {year}: {count} {noun} с афишей",
     ]
@@ -205,36 +215,80 @@ def day_card(event: Event, *, with_day: bool = False) -> str:
     return "\n".join(parts)
 
 
-def day_keyboard(day: date) -> InlineKeyboardMarkup:
+def day_card_html(event: Event, number: int, *, with_day: bool = False) -> str:
+    """Карточка для списка: номер, время, название, место, категория.
+
+    Нумеруем — по номеру строится кнопка «открыть». Без номера человек
+    видит список, из которого невозможно провалиться в событие.
+    """
+    when = event.starts_at
+    if when is None:
+        when_part = "дата не указана"
+    elif when.hour or when.minute:
+        when_part = f"{when:%H:%M}"
+    else:
+        when_part = "весь день"
+    if with_day and when is not None:
+        when_part = f"{when.day} {_MONTHS_GEN[when.month - 1]} · {when_part}"
+
+    venue = event.venue.name if event.venue is not None else event.venue_name_raw
+    tag = event.category.name if event.category is not None else None
+
+    lines = [f"<b>{number}.</b> {_escape(event.title)}"]
+    meta = [when_part]
+    if venue:
+        meta.append(_escape(venue))
+    lines.append("   " + " · ".join(meta))
+    if tag:
+        lines.append(f"   <i>{_escape(tag)}</i>")
+    return "\n".join(lines)
+
+
+def day_keyboard(day: date, events: list[Event] | None = None) -> InlineKeyboardMarkup:
+    """Кнопки открытия событий, затем стрелки дней и навигация."""
+    rows: list[list[InlineKeyboardButton]] = []
+    # По кнопке на событие: без этого из списка некуда провалиться
+    for number, event in enumerate(events or [], 1):
+        short = event.title if len(event.title) <= 28 else event.title[:26] + "…"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{number}. {short}",
+                    callback_data=f"ev:{event.id}",
+                )
+            ]
+        )
+
     prev_day = day - timedelta(days=1)
     next_day = day + timedelta(days=1)
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=f"‹ {prev_day.day} {_MONTHS_GEN[prev_day.month - 1]}",
-                    callback_data=f"day:{prev_day:%Y-%m-%d}",
-                ),
-                InlineKeyboardButton(
-                    text=f"{next_day.day} {_MONTHS_GEN[next_day.month - 1]} ›",
-                    callback_data=f"day:{next_day:%Y-%m-%d}",
-                ),
-            ],
-            [
-                InlineKeyboardButton(text="📅 Календарь", callback_data=f"cal:{day.year}:{day.month}:show"),
-                InlineKeyboardButton(text="🏠 Главная", callback_data="home"),
-            ],
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=f"‹ {prev_day.day} {_MONTHS_GEN[prev_day.month - 1]}",
+                callback_data=f"day:{prev_day:%Y-%m-%d}",
+            ),
+            InlineKeyboardButton(
+                text=f"{next_day.day} {_MONTHS_GEN[next_day.month - 1]} ›",
+                callback_data=f"day:{next_day:%Y-%m-%d}",
+            ),
         ]
     )
+    rows.append(
+        [
+            InlineKeyboardButton(text="Календарь", callback_data=f"cal:{day.year}:{day.month}:show"),
+            InlineKeyboardButton(text="На главную", callback_data="home"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def day_text(day: date, events: list[Event]) -> str:
-    header = f"📅 {day.day} {_MONTHS_GEN[day.month - 1]}, {_weekday(day)}"
+    header = f"{day.day} {_MONTHS_GEN[day.month - 1]}, {_weekday(day)}"
     if not events:
-        return f"{header}\n\nНа этот день событий нет.\nПереключи день или открой календарь."
-    blocks = [header, ""]
-    for event in events:
-        blocks.append(day_card(event))
+        return f"<b>{header}</b>\n\nВ этот день событий нет."
+    blocks = [f"<b>{header}</b>  ·  {len(events)} соб.", ""]
+    for number, event in enumerate(events, 1):
+        blocks.append(day_card_html(event, number))
         blocks.append("")
     return "\n".join(blocks).strip()
 
@@ -267,27 +321,91 @@ def feed_events(*, slug: str | None = None, offset: int = 0, limit: int = FEED_P
         return list(rows)
 
 
-def feed_keyboard(*, slug: str | None, offset: int, has_more: bool) -> InlineKeyboardMarkup:
+def event_card(event: Event) -> str:
+    """Подробная карточка события — то, во что проваливается человек."""
+    when = format_when(event.starts_at, event.ends_at)
+    venue = event.venue.name if event.venue is not None else event.venue_name_raw
+    address = event.venue_address_raw or (
+        event.venue.address if event.venue is not None else None
+    )
+    place = venue or ""
+    if address:
+        place = f"{place}, {address}" if place else address
+
+    lines = [f"<b>{_escape(event.title)}</b>", ""]
+    lines.append(f"Когда: {_escape(when)}")
+    if place:
+        lines.append(f"Где: {_escape(place)}")
+    price = format_price(event)
+    if price:
+        lines.append(f"Цена: {_escape(price)}")
+    if event.category is not None:
+        lines.append(f"Раздел: {_escape(event.category.name)}")
+
+    description = clean_description(event.description)
+    if description:
+        lines.append("")
+        lines.append(_escape(description))
+
+    if event.source_url:
+        lines.append("")
+        lines.append(f"Источник: {_escape(event.source_url)}")
+    return "\n".join(lines)
+
+
+def event_keyboard(event: Event, *, back_to: str = "home") -> InlineKeyboardMarkup:
+    """Под карточкой: вернуться туда, откуда пришли, и открыть источник."""
     rows: list[list[InlineKeyboardButton]] = []
+    if event.source_url:
+        rows.append(
+            [InlineKeyboardButton(text="Открыть источник", url=event.source_url)]
+        )
+    rows.append([InlineKeyboardButton(text="‹ Назад", callback_data=back_to)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def feed_text(title: str, events: list[Event], offset: int = 0) -> str:
+    if not events:
+        return f"<b>{title}</b>\n\nЗдесь пока пусто."
+    blocks = [f"<b>{title}</b>", ""]
+    for number, event in enumerate(events, offset + 1):
+        blocks.append(day_card_html(event, number, with_day=True))
+        blocks.append("")
+    return "\n".join(blocks).strip()
+
+
+def feed_keyboard(
+    *, slug: str | None, offset: int, has_more: bool, events: list[Event] | None = None
+) -> InlineKeyboardMarkup:
+    """Кнопки открытия событий, затем «назад/ещё» и навигация.
+
+    short — чтобы кнопка влезала. В ленте номера продолжаются с offset,
+    чтобы человек не путался при подгрузке.
+    """
+    prefix = "cfeed" if slug else "feed"
+    rows: list[list[InlineKeyboardButton]] = []
+    for number, event in enumerate(events or [], offset + 1):
+        short = event.title if len(event.title) <= 28 else event.title[:26] + "…"
+        rows.append(
+            [InlineKeyboardButton(text=f"{number}. {short}", callback_data=f"ev:{event.id}")]
+        )
     nav: list[InlineKeyboardButton] = []
     if offset > 0:
         nav.append(
             InlineKeyboardButton(
-                text="‹ Назад", callback_data=f"feed:{max(offset - FEED_PAGE, 0)}"
+                text="‹ Назад", callback_data=f"{prefix}:{max(offset - FEED_PAGE, 0)}"
             )
         )
     if has_more:
         nav.append(
-            InlineKeyboardButton(
-                text="Ещё ›", callback_data=f"feed:{offset + FEED_PAGE}"
-            )
+            InlineKeyboardButton(text="Ещё ›", callback_data=f"{prefix}:{offset + FEED_PAGE}")
         )
     if nav:
         rows.append(nav)
     rows.append(
         [
-            InlineKeyboardButton(text="🏷 Категории", callback_data="cats"),
-            InlineKeyboardButton(text="📅 Календарь", callback_data="home"),
+            InlineKeyboardButton(text="Категории", callback_data="cats"),
+            InlineKeyboardButton(text="Календарь", callback_data="home"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -309,7 +427,7 @@ def categories_keyboard(active: str | None = None) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(text="📋 Все события", callback_data="feed:0"),
-            InlineKeyboardButton(text="🏠 Главная", callback_data="home"),
+            InlineKeyboardButton(text="Сегодня", callback_data="home"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)

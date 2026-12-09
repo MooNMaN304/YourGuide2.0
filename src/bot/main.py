@@ -27,6 +27,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
 from src.bot.catalog import (
+    FEED_PAGE,
     _today,
     calendar_keyboard,
     calendar_text,
@@ -36,6 +37,8 @@ from src.bot.catalog import (
     day_keyboard,
     day_text,
     days_with_events,
+    event_card,
+    event_keyboard,
     events_on_day,
     feed_events,
     feed_keyboard,
@@ -252,6 +255,19 @@ async def on_calendar(callback: CallbackQuery) -> None:
     )
 
 
+@dp.callback_query(F.data == "today")
+async def on_today(callback: CallbackQuery) -> None:
+    """Сегодняшние события — самая частая кнопка на главном."""
+    await callback.answer()
+    today = _today()
+    events = events_on_day(today)
+    await callback.message.edit_text(
+        day_text(today, events),
+        reply_markup=day_keyboard(today, events),
+        disable_web_page_preview=True,
+    )
+
+
 @dp.callback_query(F.data.startswith("day:"))
 async def on_day(callback: CallbackQuery) -> None:
     """Экран дня: события по времени, стрелки на соседние дни."""
@@ -265,7 +281,7 @@ async def on_day(callback: CallbackQuery) -> None:
     events = events_on_day(day)
     await callback.message.edit_text(
         day_text(day, events),
-        reply_markup=day_keyboard(day),
+        reply_markup=day_keyboard(day, events),
         disable_web_page_preview=True,
     )
 
@@ -274,7 +290,7 @@ async def on_day(callback: CallbackQuery) -> None:
 async def on_categories(callback: CallbackQuery) -> None:
     await callback.answer()
     await callback.message.edit_text(
-        "🏷 Категории\n\nВыбери, что интересно.",
+        "Категории\n\nВыбери раздел.",
         reply_markup=categories_keyboard(),
     )
 
@@ -286,11 +302,10 @@ async def on_category(callback: CallbackQuery) -> None:
     slug = callback.data.split(":", 1)[1]
     events = feed_events(slug=slug, offset=0)
     title = next((c.name for c in categories() if c.slug == slug), slug)
-    text = _feed_text(title, events)
     await callback.message.edit_text(
-        text,
+        feed_text(title, events),
         reply_markup=feed_keyboard(
-            slug=slug, offset=0, has_more=len(events) == FEED_PAGE
+            slug=slug, offset=0, has_more=len(events) == FEED_PAGE, events=events
         ),
         disable_web_page_preview=True,
     )
@@ -302,22 +317,63 @@ async def on_feed(callback: CallbackQuery) -> None:
     await callback.answer()
     offset = int(callback.data.split(":", 1)[1])
     events = feed_events(offset=offset)
-    text = _feed_text("Ближайшие события", events)
     await callback.message.edit_text(
-        text,
-        reply_markup=feed_keyboard(slug=None, offset=offset, has_more=len(events) == FEED_PAGE),
+        feed_text("Ближайшие события", events, offset),
+        reply_markup=feed_keyboard(
+            slug=None, offset=offset, has_more=len(events) == FEED_PAGE, events=events
+        ),
         disable_web_page_preview=True,
     )
 
 
-def _feed_text(title: str, events) -> str:
-    if not events:
-        return f"<b>{title}</b>\n\nЗдесь пока пусто."
-    blocks = [f"<b>{title}</b>", ""]
-    for event in events:
-        blocks.append(day_card(event, with_day=True))
-        blocks.append("")
-    return "\n".join(blocks).strip()
+@dp.callback_query(F.data.startswith("cfeed:"))
+async def on_category_feed(callback: CallbackQuery) -> None:
+    """Подгрузка следующей страницы внутри категории."""
+    await callback.answer()
+    _, slug, offset_s = callback.data.split(":")
+    offset = int(offset_s)
+    events = feed_events(slug=slug, offset=offset)
+    title = next((c.name for c in categories() if c.slug == slug), slug)
+    await callback.message.edit_text(
+        feed_text(title, events, offset),
+        reply_markup=feed_keyboard(
+            slug=slug, offset=offset, has_more=len(events) == FEED_PAGE, events=events
+        ),
+        disable_web_page_preview=True,
+    )
+
+
+@dp.callback_query(F.data.startswith("ev:"))
+async def on_event_card(callback: CallbackQuery) -> None:
+    """Карточка события: полный текст, цена, источник, назад."""
+    await callback.answer()
+    raw_id = callback.data.split(":", 1)[1]
+    try:
+        event_id = uuid.UUID(raw_id)
+    except ValueError:
+        await callback.answer("Событие не найдено", show_alert=True)
+        return
+
+    with session_scope() as db:
+        event = db.scalar(
+            select(Event)
+            .options(selectinload(Event.venue), selectinload(Event.category))
+            .where(Event.id == event_id)
+        )
+        if event is None:
+            await callback.answer("Событие не найдено", show_alert=True)
+            return
+        # Копируем в память: после закрытия сессии ленивая подгрузка упадёт
+        text = event_card(event)
+        markup = event_keyboard(event, back_to="home")
+        day = event.starts_at.date() if event.starts_at else None
+
+    if day is not None:
+        markup = event_keyboard(event, back_to=f"day:{day:%Y-%m-%d}")
+
+    await callback.message.edit_text(
+        text, reply_markup=markup, disable_web_page_preview=True
+    )
 
 
 @dp.callback_query(F.data == "noop")
