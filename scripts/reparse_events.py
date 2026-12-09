@@ -33,7 +33,7 @@ from src.logger import get_logger, setup_logging
 from src.models import Event, EventSource, RawItem
 from src.pipeline.categories import normalize_category
 from src.pipeline.extract import extract_with_fallback, known_venue_names
-from src.pipeline.store_event import _category_id, find_venue
+from src.pipeline.store_event import _category_id, find_venue, store_event
 
 logger = get_logger(__name__)
 
@@ -80,9 +80,34 @@ def main() -> int:
                 continue
             cost_total += float(cost)
 
-            if not result.is_event or result.event is None:
+            if not result.is_event or not result.events:
                 continue
-            ev = result.event
+
+            # Пост может описывать серию («12 декабря обвесы, 13 пряники»).
+            # Первое событие обновляет текущую запись, остальные создаются
+            # отдельными: иначе серия оставалась одним событием с чужими
+            # датами в описании.
+            primary, extras = result.events[0], result.events[1:]
+            ev = primary
+
+            # Остальные события серии — отдельными записями. store_event сам
+            # склеит их с уже существующими дублями, если такие есть.
+            for extra in extras:
+                try:
+                    created, is_new = store_event(
+                        db,
+                        raw_item=raw,
+                        event=extra,
+                        source_screen_name=raw.source.external_id
+                        if raw.source is not None
+                        else None,
+                    )
+                except Exception as exc:  # noqa: BLE001 — серия не должна ронять прогон
+                    logger.warning("Доп. событие не сохранено: %s", exc)
+                    continue
+                if is_new:
+                    updated += 1
+                    print(f"+ {created.title[:45]} (из серии)")
 
             changes = []
             # Даты: модель теперь заполняет ends_at у длительных событий
