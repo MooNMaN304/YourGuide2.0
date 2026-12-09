@@ -7,9 +7,33 @@
 Дата — главное: читатель должен понять «когда» с первого взгляда.
 """
 
+import re
 from datetime import datetime
 
 from src.models import Event
+
+# Ссылки, хэштеги и упоминания в описании — мусор для афиши: ссылку на
+# первоисточник пост и так показывает отдельной строкой, а «#квиз» ничего
+# не сообщает. Убираем при рендере, а не в промпте: модель всё равно
+# иногда переносит их из поста, а чистить регуляркой дешевле и надёжнее.
+_DESC_NOISE = re.compile(
+    r"(?:https?://|www\.)\S+"          # ссылки
+    r"|(?:vk\.cc|clck\.ru|clck\.ru|t\.me)/\S+"  # короткие ссылки
+    r"|#\w+"                            # хэштеги
+    r"|@\w+"                            # упоминания
+)
+
+
+def clean_description(text: str | None) -> str:
+    """Описание без ссылок, хэштегов и упоминаний."""
+    if not text:
+        return ""
+    cleaned = _DESC_NOISE.sub(" ", text)
+    # Пустые скобки и двойные пробелы после вырезания
+    cleaned = re.sub(r"\(\s*\)|\[\s*\]", " ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip(" \n,;—-")
 
 # Русские месяцы в родительном падеже — для «3 декабря»
 _MONTHS = (
@@ -105,9 +129,10 @@ def render_event(event: Event) -> str:
     if price:
         lines.append(f"Цена: {price}")
 
-    if event.description:
+    description = clean_description(event.description)
+    if description:
         lines.append("")
-        lines.append(event.description.strip())
+        lines.append(description)
 
     if event.source_url:
         lines.append("")

@@ -69,6 +69,17 @@ class TestFormatWhen:
         # Многодневное — только диапазон, без времени и дня недели
         assert when == "10 декабря – 19 января 2027"
 
+    def test_description_strips_links_and_tags(self):
+        """Ссылки, хэштеги и упоминания в описании — мусор для афиши."""
+        from src.publishing.render import clean_description
+
+        raw = "Выставка про город. Подробнее: https://example.ru/a #выставка @gallery"
+        cleaned = clean_description(raw)
+        assert "https" not in cleaned
+        assert "#" not in cleaned
+        assert "@" not in cleaned
+        assert "Выставка про город" in cleaned
+
     def test_multi_day_no_start_time(self):
         """Три дня — без времени начала: «10–12 декабря», а не «10 декабря, 19:00».
 
