@@ -31,8 +31,9 @@ from src.db.base import Base
 from src.db.session import engine, session_scope
 from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
-from src.models import Event, EventSource, RawItem
+from src.models import Event, EventSource, EventStatus, RawItem
 from src.pipeline.categories import normalize_category
+from src.pipeline.dedup import normalize_text
 from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.store_event import _category_id, find_venue, store_event
 
@@ -98,9 +99,30 @@ def main() -> int:
             primary, extras = result.events[0], result.events[1:]
             ev = primary
 
-            # Остальные события серии — отдельными записями. store_event сам
-            # склеит их с уже существующими дублями, если такие есть.
+            # Остальные события серии — отдельными записями.
+            # Перед созданием ищем уже существующее событие ИЗ ЭТОГО ЖЕ поста:
+            # дедуп store_event сравнивает заведение, а «Кафе Вобла» и
+            # «Кафе «Вобла»» он считает разными — и появлялся дубль из
+            # одного поста.
+            existing_in_post = list(
+                db.scalars(
+                    select(Event)
+                    .join(EventSource, EventSource.event_id == Event.id)
+                    .where(EventSource.raw_item_id == raw.id)
+                ).all()
+            )
             for extra in extras:
+                twin = next(
+                    (
+                        e
+                        for e in existing_in_post
+                        if e.status != EventStatus.REJECTED
+                        and normalize_text(e.title) == normalize_text(extra.title)
+                    ),
+                    None,
+                )
+                if twin is not None:
+                    continue
                 try:
                     created, is_new = store_event(
                         db,
