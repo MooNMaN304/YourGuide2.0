@@ -50,13 +50,15 @@ def main() -> int:
             ).all()
         )
         # Группируем по дню: пара имеет смысл только внутри одного дня.
+        # События без даты тоже группируем — по названию и месту: выставку
+        # из пяти пабликов иначе не склеить, а дату ей всё равно не поставить.
         by_day: dict[tuple, list[Event]] = defaultdict(list)
         for ev in events:
             day = ev.starts_at.date() if ev.starts_at else None
             by_day[(day, ev.venue_id)].append(ev)
 
-        for (day, _venue), group in by_day.items():
-            if day is None or len(group) < 2:
+        for (_day, _venue), group in by_day.items():
+            if len(group) < 2:
                 continue
             for i, a in enumerate(group):
                 for b in group[i + 1 :]:
