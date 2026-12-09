@@ -137,6 +137,9 @@ VENUES: list[dict] = [
      "address": None, "vk": None, "tg": None,
      "url": None, "note": "концерты и кружки, адрес уточнить"},
     # Кафе «Вобла» — место квизов Шейкер и БрейнСёрф, приходит из их постов.
+    {"name": "Национальный центр «Россия»", "category": "выставочный центр",
+     "address": None, "vk": None, "tg": None,
+     "url": None, "note": "большие выставки; адрес уточнить"},
     {"name": "Кафе «Вобла»", "category": "кафе",
      "address": "ул. 8 марта, 36", "vk": None, "tg": None,
      "url": "lipeck.shakerquiz.ru", "note": "квизы и музыкальные баттлы"},
