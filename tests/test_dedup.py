@@ -347,6 +347,15 @@ class TestStoreEventDedup:
         assert created is True
         assert db.query(Event).count() == 2
 
+    def test_first_of_month_midnight_is_suspicious(self):
+        """«Спектакли декабря» -> 1 декабря 00:00 — выдуманная дата."""
+        from src.pipeline.dedup import starts_at_is_suspicious
+
+        assert starts_at_is_suspicious(datetime(2026, 12, 1), None) is True
+        # Реальное событие первого числа вечером — не подозрительно
+        assert starts_at_is_suspicious(datetime(2026, 12, 1, 19), None) is False
+        assert starts_at_is_suspicious(datetime(2026, 12, 10), None) is False
+
     def test_exhibition_marked_long(self, db, venue):
         """Выставка на месяц — длительное событие, концерт — нет."""
         item = make_raw_item(db)
