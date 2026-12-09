@@ -138,12 +138,31 @@ class TestStoreEventDedup:
         )
         assert event.venue_id == venue.id
 
-    def test_venue_falls_back_to_source_venue(self, db, venue):
-        """Модель назвала место вне справочника — venue берём из источника."""
+    def test_venue_named_but_unknown_stays_empty(self, db, venue):
+        """Место названо, но его нет в справочнике — не подменять чужим.
+
+        Живой случай: пост БрейнСёрфа про вечер в кафе «Вобла». «Воблы» не
+        было в справочнике, и событие получило адрес БрейнСёрфа — человек
+        пошёл бы в другое место. Лучше без адреса, но с верным названием.
+        """
         item = make_raw_item(db)
         event, _ = store_event(
             db, raw_item=item,
-            event=make_event(venue="в нашем баре на втором этаже"),
+            event=make_event(venue="Кафе Вобла"),
+            source_screen_name="v_megapolis",
+        )
+        assert event.venue_id is None
+        assert event.venue_name_raw == "Кафе Вобла"
+        assert event.venue_unlisted is True
+
+    def test_venue_not_named_falls_back_to_source(self, db, venue):
+        """Модель места не назвала вовсе — тогда заведение источника.
+
+        Событие из поста Синицы всё равно происходит в Синице.
+        """
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item, event=make_event(venue=None),
             source_screen_name="v_megapolis",
         )
         assert event.venue_id == venue.id
