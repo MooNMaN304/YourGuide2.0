@@ -42,6 +42,7 @@ def make_event(
     address=None,
     ends_at=None,
     description=None,
+    price=None,
 ):
     return ExtractedEvent(
         title=title,
@@ -51,6 +52,7 @@ def make_event(
         venue_name=venue,
         address=address,
         description=description,
+        price_min=price,
     )
 
 
@@ -344,6 +346,57 @@ class TestStoreEventDedup:
 
         assert created is True
         assert db.query(Event).count() == 2
+
+    def test_exhibition_marked_long(self, db, venue):
+        """Выставка на месяц — длительное событие, концерт — нет."""
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(
+                when=datetime(2026, 12, 10), ends_at=datetime(2027, 1, 19), conf=0.95
+            ),
+            source_screen_name="v_megapolis",
+        )
+        assert event.is_long is True
+
+    def test_single_concert_not_long(self, db, venue):
+        item = make_raw_item(db)
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(when=datetime(2026, 12, 20, 19), conf=0.95),
+            source_screen_name="v_megapolis",
+        )
+        assert event.is_long is False
+
+    def test_zero_price_without_free_word_dropped(self, db, venue):
+        """Ноль от модели без слова «бесплатно» — это «неизвестно».
+
+        Живой случай: «ЦифрАтест» — бесплатный онлайн-тест, но в тексте про
+        цену ни слова. «0 ₽» в афише читается как ошибка.
+        """
+        item = make_raw_item(db)
+        item.raw_text = "Онлайн-тест по цифровым навыкам. За 20 минут проверьте себя."
+        db.flush()
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(venue="КРК Мегаполис", price=0),
+            source_screen_name="v_megapolis",
+        )
+        assert event.price_min is None
+        assert event.price_note == "уточняется"
+
+    def test_zero_price_kept_when_text_says_free(self, db, venue):
+        """Ноль сохраняется, если в тексте сказано про свободный вход."""
+        item = make_raw_item(db)
+        item.raw_text = "Выставка работ художников. Вход свободный для всех."
+        db.flush()
+        event, _ = store_event(
+            db, raw_item=item,
+            event=make_event(venue="КРК Мегаполис", price=0),
+            source_screen_name="v_megapolis",
+        )
+        assert event.price_min is not None
+        assert float(event.price_min) == 0.0
 
     def test_title_with_extra_category_word_merged(self, db, venue):
         """«Хоровод» и «Выставка Хоровод» — одно событие из разных пабликов.

@@ -68,6 +68,8 @@ def main() -> int:
     add_column_if_missing("event", "venue_name_raw", "VARCHAR(300)")
     add_column_if_missing("event", "venue_address_raw", "VARCHAR(300)")
     add_column_if_missing("event", "venue_unlisted", "BOOLEAN NOT NULL DEFAULT 0")
+    add_column_if_missing("event", "is_long", "BOOLEAN NOT NULL DEFAULT 0")
+    create_index("CREATE INDEX IF NOT EXISTS ix_event_is_long ON event (is_long)")
     add_column_if_missing("event", "post_text_override", "TEXT")
     create_index("CREATE INDEX IF NOT EXISTS ix_event_venue_name_raw ON event (venue_name_raw)")
 

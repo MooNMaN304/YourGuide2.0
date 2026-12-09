@@ -54,6 +54,13 @@ class Event(Base, TimestampMixin):
     category_id: Mapped[uuid.UUID | None] = mapped_column(
         UUIDType, ForeignKey("category.id", ondelete="SET NULL"), index=True
     )
+    # Длительное событие: выставка идёт неделями, фестиваль — несколько дней.
+    # Для афиши это другой жанр: длинное нельзя «пропустить в этот вечер»,
+    # его показывают отдельной лентой «что идёт сейчас».
+    # Считаем по ends_at при записи, чтобы не пересчитывать в каждом запросе.
+    is_long: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
 
     price_min: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     price_max: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))

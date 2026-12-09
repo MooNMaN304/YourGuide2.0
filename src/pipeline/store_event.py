@@ -135,6 +135,63 @@ def _name_stem(name: str | None) -> str:
     return " ".join(head + [last])
 
 
+#: Сколько дней событие считается «длительным».
+LONG_EVENT_DAYS = 3
+
+
+def _is_long_event(starts_at, ends_at) -> bool:
+    """Идёт ли событие несколько дней подряд.
+
+    Порог в 3 дня: двухиодневный фестиваль ещё воспринимается как событие
+    выходных, а выставка на месяц — уже «что идёт сейчас», и в ленте
+    сегодняшнего вечера ей не место.
+    """
+    if starts_at is None or ends_at is None:
+        return False
+    try:
+        return (ends_at - starts_at).days >= LONG_EVENT_DAYS - 1
+    except TypeError:
+        return False
+
+
+def _free_word(text: str | None) -> bool:
+    """Сказано ли в тексте, что вход бесплатный."""
+    if not text:
+        return False
+    low = text.casefold()
+    return any(
+        w in low
+        for w in ("бесплатн", "вход свободн", "свободный вход", "free entry")
+    )
+
+
+def _clean_price(value, raw_text: str | None):
+    """Цена из ответа модели; ноль без подтверждения — это «неизвестно»."""
+    if value is None:
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if numeric == 0 and not _free_word(raw_text):
+        return None
+    return Decimal(str(value))
+
+
+def _clean_price_note(note, price_min, price_max, raw_text: str | None) -> str | None:
+    """Привести пояснение к цене в вид, годный для афиши.
+
+    Если числа нет, а пояснение говорит о чём-то другом («донат имениннику»),
+    оставляем его: это единственное, что известно про деньги. Но когда цены
+    не известны вовсе, честнее «уточняется», чем пустота.
+    """
+    if price_min is not None or price_max is not None:
+        return note[:255] if note else None
+    if note and note.strip():
+        return note[:255]
+    return "уточняется"
+
+
 def _is_past(starts_at, now=None, ends_at=None) -> bool:
     """Событие уже прошло (с допуском на «сегодня вечером»).
 
@@ -301,10 +358,20 @@ def store_event(
         # добавить. Считаем по «показываемому» месту: подстановка источника
         # не делает место новым.
         venue_unlisted=bool(displayed_venue) and venue is None,
+        is_long=_is_long_event(event.starts_at, event.ends_at),
         venue_address_raw=(event.address or "")[:300] or None,
-        price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
+        # Ноль модели бывает двух смыслов: «вход бесплатный» и «цену не нашла».
+        # Отличить можно только по тексту поста: если там нет слова про
+        # бесплатный вход, ноль — это пустота, а не цена. В афише «0 ₽»
+        # выглядит как ошибка, «уточняется» — честно.
+        price_min=_clean_price(event.price_min, raw_item.raw_text),
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
-        price_note=event.price_note,
+        price_note=_clean_price_note(
+            event.price_note,
+            _clean_price(event.price_min, raw_item.raw_text),
+            event.price_max,
+            raw_item.raw_text,
+        ),
         # Ссылка на первоисточник — туда, откуда мы взяли пост, а НЕ туда,
         # куда ведёт ссылка изнутри поста. Живой случай: событие собрано из
         # паблика ВК, а модель положила в source_url ссылку на сайт
