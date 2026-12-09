@@ -453,6 +453,13 @@ def _find_similar(
         # двух источников всегда говорит об одном и том же (автор, программа).
         if same_venue and _texts_share_topic(description, candidate.description):
             best, best_score = candidate, max(score, 0.98)
+            continue
+        # «Хоровод» целиком входит в «Выставка Хоровод» — это не уточнение
+        # выпуска, а то же событие. Отличать от «За одним столом» vs
+        # «За одним столом: Кузнецовы»: там название ДОПОЛНЕНО новым
+        # значимым словом в конце, а здесь дописано только слово-категория.
+        if same_venue and _is_same_title_extended(title, candidate.title):
+            best, best_score = candidate, max(score, 0.97)
 
     return best
 
@@ -499,6 +506,27 @@ def _texts_share_topic(a: str | None, b: str | None) -> bool:
     # Одного совпадения мало (может быть «концерт»), двух — достаточно:
     # имя автора + название цикла почти всегда идут вместе.
     return common >= 2
+
+
+def _is_same_title_extended(a: str, b: str) -> bool:
+    """Одно название — другое плюс слово-категория: «Хоровод» / «Выставка Хоровод».
+
+    Отличать от разных выпусков: «За одним столом» и «За одним столом:
+    Кузнецовы» — там добавлено СОДЕРЖАТЕЛЬНОЕ слово (гость, тема), и это
+    другое событие. Здесь дописано только слово-категория из _TOPIC_STOPWORDS
+    («выставка», «концерт», «вечер»): оно не меняет, о чём событие.
+    """
+    na = normalize_text(a)
+    nb = normalize_text(b)
+    short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(short) < 4 or short not in long_:
+        return False
+    # Всё, что дописано к короткому названию, должно быть словами-категориями
+    extra = long_.replace(short, " ", 1)
+    words = [w for w in extra.split() if w]
+    if not words:
+        return True
+    return all(w in _TOPIC_STOPWORDS or len(w) <= 3 for w in words)
 
 
 def _titles_share_topic(a: str, b: str) -> bool:

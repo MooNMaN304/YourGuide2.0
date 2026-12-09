@@ -345,6 +345,30 @@ class TestStoreEventDedup:
         assert created is True
         assert db.query(Event).count() == 2
 
+    def test_title_with_extra_category_word_merged(self, db, venue):
+        """«Хоровод» и «Выставка Хоровод» — одно событие из разных пабликов.
+
+        Живой случай: одна выставка пришла из пяти пабликов, в очереди
+        висело четыре копии.
+        """
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+        when = datetime.now() + timedelta(days=30)
+
+        store_event(
+            db, raw_item=item_a,
+            event=make_event(title="Хоровод", when=when, venue="КРК Мегаполис"),
+            source_screen_name="v_megapolis",
+        )
+        _, created = store_event(
+            db, raw_item=item_b,
+            event=make_event(title="Выставка Хоровод", when=when, venue="КРК Мегаполис"),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is False
+        assert db.query(Event).count() == 1
+
     def test_different_editions_not_merged(self, db, venue):
         """«За одним столом» и «За одним столом: Кузнецовы» — разные выпуски."""
         from datetime import timedelta
