@@ -15,7 +15,7 @@ import calendar
 from datetime import UTC, date, datetime, timedelta
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from src.db.session import session_scope
@@ -125,10 +125,17 @@ def calendar_keyboard(year: int, month: int, *, marked: set[int]) -> InlineKeybo
         rows.append(week + [InlineKeyboardButton(text=" ", callback_data="noop")] * (7 - len(week)))
 
     # Категории прямо с главного: в макете это пилюли над календарём,
-    # в боте — строки кнопок. Не заставляем идти в «Лента → Категории».
-    top_cats = [c for c in categories()][:6]
+    # в боте — строки кнопок. Берём самые полные и только непустые.
+    counts = category_counts()
+    top_cats = sorted(
+        (c for c in categories() if counts.get(c.slug)),
+        key=lambda c: -counts[c.slug],
+    )[:6]
     cat_buttons = [
-        InlineKeyboardButton(text=c.name, callback_data=f"cat:{c.slug}") for c in top_cats
+        InlineKeyboardButton(
+            text=f"{c.name} · {counts[c.slug]}", callback_data=f"cat:{c.slug}"
+        )
+        for c in top_cats
     ]
     for i in range(0, len(cat_buttons), 2):
         rows.append(cat_buttons[i : i + 2])
@@ -282,11 +289,19 @@ def day_keyboard(day: date, events: list[Event] | None = None) -> InlineKeyboard
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _events_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "событие"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "события"
+    return "событий"
+
+
 def day_text(day: date, events: list[Event]) -> str:
     header = f"{day.day} {_MONTHS_GEN[day.month - 1]}, {_weekday(day)}"
     if not events:
         return f"<b>{header}</b>\n\nВ этот день событий нет."
-    blocks = [f"<b>{header}</b>  ·  {len(events)} соб.", ""]
+    blocks = [f"<b>{header}</b>  ·  {len(events)} {_events_word(len(events))}", ""]
     for number, event in enumerate(events, 1):
         blocks.append(day_card_html(event, number))
         blocks.append("")
@@ -297,6 +312,29 @@ def day_text(day: date, events: list[Event]) -> str:
 def categories() -> list[Category]:
     with session_scope() as db:
         return list(db.scalars(select(Category).order_by(Category.name)).all())
+
+
+def category_counts() -> dict[str, int]:
+    """Сколько ближайших событий в каждой категории.
+
+    Пустые категории в меню не показываем, а рядом с названием пишем число —
+    иначе человек жмёт «Спорт» и видит пустоту.
+    """
+    now = datetime.now(UTC)
+    with session_scope() as db:
+        rows = db.execute(
+            select(Category.slug, func.count(Event.id))
+            .join(Event, Event.category_id == Category.id)
+            .where(
+                Event.status.in_(
+                    [EventStatus.DRAFT, EventStatus.APPROVED, EventStatus.PUBLISHED]
+                ),
+                Event.starts_at.is_not(None),
+                (Event.starts_at >= now) | (Event.ends_at >= now),
+            )
+            .group_by(Category.slug)
+        ).all()
+    return {slug: count for slug, count in rows}
 
 
 def feed_events(*, slug: str | None = None, offset: int = 0, limit: int = FEED_PAGE) -> list[Event]:
@@ -413,10 +451,12 @@ def feed_keyboard(
 
 def categories_keyboard(active: str | None = None) -> InlineKeyboardMarkup:
     """Пилюли категорий: 2-3 в ряд, чтобы подписи не обрезались."""
-    items = categories()
+    counts = category_counts()
+    # Только категории, где есть что смотреть, и с числом событий
+    items = [c for c in categories() if counts.get(c.slug)]
     buttons = [
         InlineKeyboardButton(
-            text=("• " if c.slug == active else "") + c.name,
+            text=f"{'• ' if c.slug == active else ''}{c.name} · {counts[c.slug]}",
             callback_data=f"cat:{c.slug}",
         )
         for c in items

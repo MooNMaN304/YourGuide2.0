@@ -69,6 +69,12 @@ def _same_event(a: Event, b: Event) -> bool:
     same_venue = bool(a.venue_id and b.venue_id)
     if same_day and same_venue:
         return _texts_share_topic(a.description, b.description)
+    # Без даты у обоих: единственный якорь — заведение. Ищем два общих
+    # значимых слова в описаниях («Национальный центр» + «Время собираться
+    # вместе»): новогодняя программа центра приходила из семи пабликов
+    # с разными названиями и без дат.
+    if same_venue and not a.starts_at and not b.starts_at:
+        return _texts_share_topic(a.description, b.description)
     return False
 
 
