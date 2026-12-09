@@ -85,6 +85,17 @@ def main() -> int:
             ev = result.event
 
             changes = []
+            # Даты: модель теперь заполняет ends_at у длительных событий
+            # («юбилей Синицы» идёт 10-12 декабря). Без этого пересборка
+            # оставляла событие однодневным, и оно пропадало 11-го числа.
+            if ev.starts_at is not None and ev.starts_at != event.starts_at:
+                changes.append(
+                    f"начало: {event.starts_at} -> {ev.starts_at}"
+                )
+                event.starts_at = ev.starts_at
+            if ev.ends_at != event.ends_at:
+                changes.append(f"конец: {event.ends_at} -> {ev.ends_at}")
+                event.ends_at = ev.ends_at
             if ev.title and ev.title.strip() != event.title:
                 changes.append(f"название: {event.title[:30]!r} -> {ev.title[:30]!r}")
                 event.title = ev.title[:500]
@@ -103,6 +114,7 @@ def main() -> int:
 
                 event.price_min = Decimal(str(ev.price_min))
             if ev.price_note and ev.price_note != event.price_note:
+                changes.append(f"цена-текст: {event.price_note!r} -> {ev.price_note!r}")
                 event.price_note = ev.price_note[:255]
 
             slug = normalize_category(ev.category)
