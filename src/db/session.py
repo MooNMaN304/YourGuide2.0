@@ -16,7 +16,9 @@ IS_SQLITE = settings.DATABASE_URL.startswith("sqlite")
 # читать во время записи. На PostgreSQL этого не нужно.
 connect_args: dict = {}
 if IS_SQLITE:
-    connect_args = {"timeout": 30}
+    # 60 секунд: длинная пересборка держит запись дольше 30, и без запаса
+    # сбор падал с «database is locked» посреди дня.
+    connect_args = {"timeout": 60}
 
 # pool_pre_ping: соединение проверяется перед выдачей — спасает от «сервер
 # закрыл простаивающее соединение» после долгого сна планировщика.

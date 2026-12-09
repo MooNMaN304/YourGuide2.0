@@ -22,6 +22,7 @@
 
 import argparse
 import sys
+import time
 
 from sqlalchemy import select
 
@@ -43,6 +44,13 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true",
                         help="записать изменения (без флага — только показать)")
     parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument(
+        "--pause",
+        type=float,
+        default=2.0,
+        help="пауза между событиями: SQLite держит одну запись, "
+        "а сборочный цикл пишет в ту же базу",
+    )
     args = parser.parse_args()
 
     setup_logging()
@@ -147,6 +155,13 @@ def main() -> int:
             if cat_id is not None and event.category_id != cat_id:
                 changes.append(f"категория: {slug}")
                 event.category_id = cat_id
+
+            # Отпускаем базу между событиями: пересборка идёт часами, а
+            # планировщик в это время собирает посты. SQLite пускает одного
+            # писателя — без паузы сбор падал с «database is locked».
+            db.commit()
+            if args.pause:
+                time.sleep(args.pause)
 
             if changes:
                 updated += 1
