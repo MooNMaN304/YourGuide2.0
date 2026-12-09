@@ -62,7 +62,9 @@ def main() -> int:
                 continue
             for i, a in enumerate(group):
                 for b in group[i + 1 :]:
-                    if a.status != "DRAFT" or b.status != "DRAFT":
+                    # status — enum EventStatus, сравнение со строкой даёт True
+                    # всегда: копии проходили мимо склейки.
+                    if a.status.value != "DRAFT" or b.status.value != "DRAFT":
                         continue
                     same = _is_same_title_extended(a.title, b.title) or _texts_share_topic(
                         a.description, b.description
