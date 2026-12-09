@@ -44,7 +44,14 @@ def _fullness(event: Event) -> int:
 
 
 def _same_event(a: Event, b: Event) -> bool:
-    """Одно событие, пришедшее из разных пабликов."""
+    """Одно событие, пришедшее из разных пабликов.
+
+    Осторожность важнее полноты: ложная склейка теряет событие молча,
+    а дубль человек увидит в очереди и просто скипнет. Поэтому требуем
+    совпадения названий; описание проверяем только когда совпали и дата,
+    и заведение — без обоих якорей тексты двух разных афиш неизбежно
+    пересекаются («традиции России», «новогодняя программа»).
+    """
     # Разные даты — разные события (один бар, два разных вечера).
     if a.starts_at and b.starts_at and a.starts_at.date() != b.starts_at.date():
         return False
@@ -52,20 +59,17 @@ def _same_event(a: Event, b: Event) -> bool:
     if a.venue_id and b.venue_id and a.venue_id != b.venue_id:
         return False
 
-    # Хотя бы одна привязка обязана совпадать. Без даты И без места любые два
-    # события «похожи»: «Посиделка» и «Хоровод» — оба про традиции России,
-    # и склейка уводила выставку в кулинарный вечер. Ложная склейка хуже
-    # дубля: дубль человек увидит и скипнет, а потерянное событие — нет.
-    same_day = bool(a.starts_at and b.starts_at)
-    same_venue = bool(a.venue_id and b.venue_id)
-    if not (same_day or same_venue):
-        return False
-
     if normalize_text(a.title) == normalize_text(b.title):
         return True
     if _is_same_title_extended(a.title, b.title):
         return True
-    return _texts_share_topic(a.description, b.description)
+
+    # Похожие описания принимаем только при двух якорях сразу.
+    same_day = bool(a.starts_at and b.starts_at)
+    same_venue = bool(a.venue_id and b.venue_id)
+    if same_day and same_venue:
+        return _texts_share_topic(a.description, b.description)
+    return False
 
 
 def main() -> int:
