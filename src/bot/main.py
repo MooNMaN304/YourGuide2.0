@@ -77,9 +77,10 @@ def decision_keyboard(event_id: str) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="✅ Опубликовать", callback_data=f"pub:{event_id}"),
                 InlineKeyboardButton(text="⏭ Скип", callback_data=f"skip:{event_id}"),
             ],
+            # Ссылка на источник есть в самом тексте поста — прятать её за
+            # кнопкой незачем: человеку нужно видеть, откуда афиша, сразу.
             [
                 InlineKeyboardButton(text="✏️ Правка", callback_data=f"edit:{event_id}"),
-                InlineKeyboardButton(text="🔗 Источник", callback_data=f"src:{event_id}"),
             ],
         ]
     )

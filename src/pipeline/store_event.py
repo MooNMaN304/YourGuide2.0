@@ -300,11 +300,14 @@ def store_event(
         price_min=Decimal(str(event.price_min)) if event.price_min is not None else None,
         price_max=Decimal(str(event.price_max)) if event.price_max is not None else None,
         price_note=event.price_note,
-        # URL поста: из ответа модели, иначе из сырья (store_collected кладёт
-        # item.url в raw_payload — сам VK API ссылку не отдаёт).
-        source_url=event.source_url
-        or (raw_item.raw_payload.get("url") if raw_item.raw_payload else None)
-        or source_url,
+        # Ссылка на первоисточник — туда, откуда мы взяли пост, а НЕ туда,
+        # куда ведёт ссылка изнутри поста. Живой случай: событие собрано из
+        # паблика ВК, а модель положила в source_url ссылку на сайт
+        # правительства области — человек открывал не то, откуда афиша.
+        # Поэтому наша ссылка на пост идёт первой, модель — только запасной.
+        source_url=(raw_item.raw_payload.get("url") if raw_item.raw_payload else None)
+        or source_url
+        or event.source_url,
         confidence=event.confidence,
         # Нет даты — событие нельзя проверить по календарю, покажем человеку.
         # Подозрительная дата — тоже: вероятно, это дата публикации.
