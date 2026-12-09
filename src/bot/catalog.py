@@ -466,7 +466,7 @@ def categories_keyboard(active: str | None = None) -> InlineKeyboardMarkup:
         rows.append(buttons[i : i + 2])
     rows.append(
         [
-            InlineKeyboardButton(text="📋 Все события", callback_data="feed:0"),
+            InlineKeyboardButton(text="Все события", callback_data="feed:0"),
             InlineKeyboardButton(text="Сегодня", callback_data="home"),
         ]
     )
