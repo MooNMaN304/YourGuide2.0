@@ -616,6 +616,13 @@ async def on_publish(callback: CallbackQuery) -> None:
         if event is None:
             await callback.answer("Событие не найдено", show_alert=True)
             return
+        # Уже опубликованное повторно не уходит: двойная кнопка «Опубликовать»
+        # или старое сообщение в чате давали два одинаковых поста в канале.
+        if event.status == EventStatus.PUBLISHED:
+            await callback.answer(
+                "Это событие уже опубликовано в канале", show_alert=True
+            )
+            return
         text = render_event(event)
         image = event.image_url
         title = event.title
