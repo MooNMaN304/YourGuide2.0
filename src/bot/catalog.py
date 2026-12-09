@@ -381,6 +381,8 @@ def feed_events(*, slug: str | None = None, offset: int = 0, limit: int = FEED_P
 
 def week_events(days: int = 7) -> list[Event]:
     """События на ближайшую неделю — по дням."""
+    # С начала СЕГОДНЯ, а не с текущей минуты: событие в 14:00 сегодня
+    # должно быть видно и в 15:00 — оно ещё идёт.
     start = datetime.combine(_today(), datetime.min.time())
     end = start + timedelta(days=days)
     with session_scope() as db:

@@ -61,7 +61,13 @@ def quality_report() -> str:
         for issue in issues:
             reasons[issue] = reasons.get(issue, 0) + 1
 
-    upcoming = sum(1 for e in drafts if e.starts_at is not None and e.starts_at >= now)
+    # starts_at в SQLite хранится naive — сравнивать с aware нельзя
+    upcoming = sum(
+        1
+        for e in drafts
+        if e.starts_at is not None
+        and e.starts_at.replace(tzinfo=UTC) >= now
+    )
 
     lines = [
         "<b>Качество очереди</b>",
