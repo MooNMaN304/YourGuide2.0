@@ -24,6 +24,7 @@ from src.logger import get_logger
 from src.models import Event, EventSource, EventStatus, RawItem, Venue
 from src.pipeline.dedup import (
     dedup_key,
+    normalize_text,
     resolve_venue_name,
     starts_at_is_suspicious,
     title_similarity,
@@ -232,6 +233,7 @@ def store_event(
     similar = _find_similar(
         db,
         title=event.title,
+        description=event.description,
         starts_at=event.starts_at,
         venue_id=venue_for_match.id if venue_for_match else None,
         city=city,
@@ -383,6 +385,7 @@ def _find_similar(
     starts_at,
     venue_id,
     city: str,
+    description: str | None = None,
     tolerance_days: int = 1,
 ) -> Event | None:
     """Найти событие с похожим названием в пределах пары дней.
@@ -415,17 +418,104 @@ def _find_similar(
     for candidate in candidates:
         # Разные заведения — разные события. Исключение: место не распозналось
         # у одного из них, тогда название решает.
+        same_venue = (
+            venue_id is not None
+            and candidate.venue_id is not None
+            and candidate.venue_id == venue_id
+        )
         if (
             venue_id is not None
             and candidate.venue_id is not None
-            and candidate.venue_id != venue_id
+            and not same_venue
         ):
             continue
         score = title_similarity(title, candidate.title)
         if score > best_score and score >= SIMILARITY_THRESHOLD:
             best, best_score = candidate, score
+            continue
+        # Одно событие из разных источников зовут по-разному: «Выставка Падал
+        # снег» и «Персональная выставка Павла Бессонова» — похожесть 0, но
+        # это одно и то же. Признак — то же заведение в тот же день плюс
+        # общие значимые слова названий (автор, имя выставки).
+        # Общее слово в названии — слишком слабый признак: «За одним столом»
+        # и «За одним столом: Кузнецовы» делят половину слов, но это разные
+        # выпуски. Название решает только через title_similarity выше.
+        # Названия совсем разные («Падал снег» / «Выставка Бессонова»), но
+        # то же место и тот же день — сверяем описания: одно событие из
+        # двух источников всегда говорит об одном и том же (автор, программа).
+        if same_venue and _texts_share_topic(description, candidate.description):
+            best, best_score = candidate, max(score, 0.98)
 
     return best
+
+
+# Слова, которые встречаются в половине афиш: по ним нельзя опознать событие.
+_TOPIC_STOPWORDS = frozenset(
+    {
+        "выставка", "выставки", "концерт", "концерты", "вечер", "вечера",
+        "спектакль", "премьера", "встреча", "программа", "мероприятие",
+        "фестиваль", "показ", "мастер", "класс", "игра", "игры",
+        "персональная", "персональный", "новый", "новогодний", "новогодняя",
+        "концертный", "музыкальный", "музыка", "живой", "живое",
+        "в", "на", "по", "и", "с", "для", "от", "к", "the",
+    }
+)
+
+
+def _texts_share_topic(a: str | None, b: str | None) -> bool:
+    """Совпадает ли тема описаний: имя автора, название программы.
+
+    «Выставка Падал снег» и «Персональная выставка Павла Бессонова» —
+    в названиях общего нет, но оба описания говорят о работах Павла
+    Бессонова. Два разных события одного вечера в одном зале с одним
+    автором — редкость, а дубль из двух источников — обычное дело.
+    """
+    if not a or not b:
+        return False
+    ta = {
+        w for w in normalize_text(a).split()
+        if len(w) >= 5 and w not in _TOPIC_STOPWORDS
+    }
+    tb = {
+        w for w in normalize_text(b).split()
+        if len(w) >= 5 and w not in _TOPIC_STOPWORDS
+    }
+    if not ta or not tb:
+        return False
+    common = 0
+    for wa in ta:
+        for wb in tb:
+            if wa[:6] == wb[:6]:
+                common += 1
+                break
+    # Одного совпадения мало (может быть «концерт»), двух — достаточно:
+    # имя автора + название цикла почти всегда идут вместе.
+    return common >= 2
+
+
+def _titles_share_topic(a: str, b: str) -> bool:
+    """Есть ли в названиях общее значимое слово (имя автора, топоним).
+
+    «Выставка Падал снег» и «Персональная выставка Павла Бессонова» делят
+    только слово «выставка» — его отбрасываем. А имя автора или название
+    экспозиции остаётся и говорит, что перед нами одно событие.
+    """
+    ta = {
+        w for w in normalize_text(a).split()
+        if len(w) >= 4 and w not in _TOPIC_STOPWORDS
+    }
+    tb = {
+        w for w in normalize_text(b).split()
+        if len(w) >= 4 and w not in _TOPIC_STOPWORDS
+    }
+    if not ta or not tb:
+        return False
+    # Совпадение основой: «Бессонова» и «Бессонов» — одно слово.
+    for wa in ta:
+        for wb in tb:
+            if wa.startswith(wb[:6]) or wb.startswith(wa[:6]):
+                return True
+    return False
 
 
 def datetime_from_date(day, *, end_of_day: bool = False):

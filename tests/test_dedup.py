@@ -6,7 +6,7 @@
 3. Событие без даты не склеивается вслепую, а уходит на проверку.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -41,6 +41,7 @@ def make_event(
     venue=None,
     address=None,
     ends_at=None,
+    description=None,
 ):
     return ExtractedEvent(
         title=title,
@@ -49,6 +50,7 @@ def make_event(
         confidence=conf,
         venue_name=venue,
         address=address,
+        description=description,
     )
 
 
@@ -263,6 +265,66 @@ class TestStoreEventDedup:
         assert created is False
         assert db.query(Event).count() == 1
         assert db.query(EventSource).count() == 2
+
+    def test_same_event_different_title_from_two_sources_merged(self, db, venue):
+        """«Падал снег» и «Персональная выставка Бессонова» — одно событие.
+
+        Живой случай: выставка пришла из VK и с новостного сайта. Названия
+        не пересекаются, но место и день те же, и в описаниях один автор.
+        """
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+        when = datetime.now() + timedelta(days=30)
+
+        store_event(
+            db, raw_item=item_a,
+            event=make_event(
+                title="Выставка Падал снег",
+                when=when,
+                venue="КРК Мегаполис",
+                description="Дом музыки представит около 30 работ Павла Бессонова.",
+            ),
+            source_screen_name="v_megapolis",
+        )
+        _, created = store_event(
+            db, raw_item=item_b,
+            event=make_event(
+                title="Персональная выставка Павла Бессонова",
+                when=when,
+                venue="КРК Мегаполис",
+                description="Открытие выставки Павла Бессонова. Вход свободный.",
+            ),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is False
+        assert db.query(Event).count() == 1
+
+    def test_same_venue_same_day_different_topics_not_merged(self, db, venue):
+        """Один зал, один вечер, разные события — не склеивать."""
+        item_a = make_raw_item(db)
+        item_b = make_raw_item(db)
+        when = datetime.now() + timedelta(days=30)
+
+        store_event(
+            db, raw_item=item_a,
+            event=make_event(
+                title="Концерт органной музыки", when=when, venue="КРК Мегаполис",
+                description="Бах и его современники в исполнении органиста.",
+            ),
+            source_screen_name="v_megapolis",
+        )
+        _, created = store_event(
+            db, raw_item=item_b,
+            event=make_event(
+                title="Лекция о космосе", when=when, venue="КРК Мегаполис",
+                description="Астроном расскажет о строении галактик.",
+            ),
+            source_screen_name="v_megapolis",
+        )
+
+        assert created is True
+        assert db.query(Event).count() == 2
 
     def test_different_editions_not_merged(self, db, venue):
         """«За одним столом» и «За одним столом: Кузнецовы» — разные выпуски."""
