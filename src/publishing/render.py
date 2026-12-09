@@ -23,28 +23,34 @@ _WEEKDAYS = ("понедельник", "вторник", "среда", "четв
 def format_when(starts_at: datetime | None, ends_at: datetime | None = None) -> str:
     """'3 декабря, среда, 20:00' — или 'дата уточняется'.
 
-    Длительное событие — «10 декабря — 19 января»: выставка из одного дня
-    превращалась бы в ложь, и человек прошёл бы мимо, решив, что уже поздно.
+    Длительное событие — «10–12 декабря»: в шапке только диапазон, без
+    времени начала. У многодневного события время одно на все дни не имеет
+    смысла — «10 декабря, 19:00 — 12 декабря» читается как ошибка, а время
+    каждой активности всё равно перечислено в описании.
     Год добавляем, только если событие переходит на следующий.
     """
     if starts_at is None:
         return "дата уточняется"
+
+    # Многодневное: «10–12 декабря», «28 декабря — 8 января 2027»
+    if ends_at is not None and ends_at.date() > starts_at.date():
+        head = f"{starts_at.day}"
+        if starts_at.month != ends_at.month:
+            head = f"{head} {_MONTHS[starts_at.month - 1]}"
+        tail = f"{ends_at.day} {_MONTHS[ends_at.month - 1]}"
+        if ends_at.year != starts_at.year:
+            tail += f" {ends_at.year}"
+        # «10–12 декабря» — без пробелов; «10 декабря – 19 января» — с пробелами,
+        # иначе месяц слипается с тире.
+        joiner = " – " if starts_at.month != ends_at.month else "–"
+        return f"{head}{joiner}{tail}"
+
     day = f"{starts_at.day} {_MONTHS[starts_at.month - 1]}"
     weekday = _WEEKDAYS[starts_at.weekday()]
     # Полночь почти всегда означает «время не указано», а не «ровно в 00:00»
     if starts_at.hour == 0 and starts_at.minute == 0:
-        when = f"{day}, {weekday}"
-    else:
-        when = f"{day}, {weekday}, {starts_at:%H:%M}"
-
-    # Конец нужен, только если событие длится больше дня: для концерта
-    # «3 декабря — 3 декабря» бессмысленно.
-    if ends_at is not None and ends_at.date() > starts_at.date():
-        tail = f"{ends_at.day} {_MONTHS[ends_at.month - 1]}"
-        if ends_at.year != starts_at.year:
-            tail += f" {ends_at.year}"
-        when = f"{when} — {tail}"
-    return when
+        return f"{day}, {weekday}"
+    return f"{day}, {weekday}, {starts_at:%H:%M}"
 
 
 def format_price(event: Event) -> str | None:
