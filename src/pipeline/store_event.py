@@ -300,6 +300,26 @@ def store_event(
         _link(db, similar, raw_item)
         if event.confidence > similar.confidence:
             similar.confidence = event.confidence
+        # Новый пост может рассказать больше, чем тот, из которого событие
+        # создано: у «Автографа вечности» в описании были итоги розыгрыша,
+        # а настоящий анонс («Любовь поэта») приклеился и его данные
+        # потерялись. Название и описание берём у более подробного.
+        if len(event.description or "") > len(similar.description or ""):
+            logger.info(
+                "Уточняем %r по новому посту: было %r",
+                event.title,
+                similar.title,
+            )
+            similar.title = event.title[:500]
+            similar.description = event.description
+            if event.starts_at is not None:
+                similar.starts_at = event.starts_at
+            if event.ends_at is not None:
+                similar.ends_at = event.ends_at
+            if event.price_min is not None:
+                similar.price_min = event.price_min
+                similar.price_max = event.price_max
+                similar.price_note = event.price_note
         logger.info(
             "Похожее событие: %r склеено с %r (уровень 2)", event.title, similar.title
         )

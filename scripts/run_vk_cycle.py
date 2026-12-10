@@ -28,7 +28,7 @@ from src.models import RawItem, RawItemStatus, Source, SourceActivity, SourceKin
 from src.pipeline.advertisement import is_advertisement
 from src.pipeline.dedup import titles_similar
 from src.pipeline.extract import extract_with_fallback, known_venue_names
-from src.pipeline.prefilter import prefilter
+from src.pipeline.prefilter import is_post_event_summary, prefilter
 from src.pipeline.source_rules import assess_source, should_skip_post
 from src.pipeline.store import store_collected
 from src.pipeline.store_event import store_event
@@ -164,6 +164,13 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         if not rule.keep:
             item.status = RawItemStatus.SKIPPED
             item.error = f"правила: {rule.reason}"
+            stats["skipped"] += 1
+            continue
+
+        # Итоги розыгрыша: событие уже прошло, дата в посте — дата итогов.
+        if is_post_event_summary(item.raw_text):
+            item.status = RawItemStatus.SKIPPED
+            item.error = "правила: итоги прошедшего розыгрыша"
             stats["skipped"] += 1
             continue
 
