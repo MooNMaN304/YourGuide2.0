@@ -87,6 +87,26 @@ def ensure_vk_sources(db) -> int:
     return created
 
 
+def _read_poster_date(item) -> tuple[object, float]:
+    """Прочитать дату с первой попавшейся афиши поста.
+
+    Пробуем до трёх картинок: в карусели первая часто обложка альбома,
+    а не афиша события. Возвращаем (PosterReading | None, стоимость).
+    """
+    from src.llm.vision import read_poster
+
+    images = (item.raw_payload or {}).get("images") or []
+    cost = 0.0
+    for url in images[:3]:
+        result = read_poster(url)
+        if result is None:
+            continue
+        cost += result.cost_usd
+        if result.reading.is_poster and result.reading.starts_at is not None:
+            return result.reading, cost
+    return None, cost
+
+
 def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
     """Собрать и обработать один источник. Возвращает сводку."""
     stats = {
@@ -177,6 +197,29 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         # пряники» в разных кофейнях. Модель возвращает их списком, и каждое
         # сохраняем отдельным событием — иначе второе уезжает в описание
         # мусором и теряется.
+        # Дата есть только на картинке-афише? Спрашиваем vision. Стоит
+        # ~$0.0017 за картинку и только когда даты нет в тексте — не тратим
+        # на каждый пост подряд.
+        needs_vision = [e for e in result.events if e.starts_at is None]
+        if needs_vision and (item.raw_payload or {}).get("images"):
+            reading, vision_cost = _read_poster_date(item)
+            stats["cost"] += vision_cost
+            if reading is not None:
+                # Дату с афиши ставим всем «бездатым» этой серии: если пост
+                # описывает серию, афиша относится к первому событию.
+                needs_vision[0].starts_at = reading.starts_at
+                if reading.ends_at and len(result.events) == 1:
+                    needs_vision[0].ends_at = reading.ends_at
+                if reading.venue_name and not needs_vision[0].venue_name:
+                    needs_vision[0].venue_name = reading.venue_name
+                if reading.address and not needs_vision[0].address:
+                    needs_vision[0].address = reading.address
+                if reading.price_min and needs_vision[0].price_min is None:
+                    needs_vision[0].price_min = reading.price_min
+                logger.info(
+                    "  📷 дата с афиши: %s (%s)", reading.starts_at, reading.venue_name
+                )
+
         created_any = False
         for extracted in result.events:
             event, created = store_event(
