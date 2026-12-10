@@ -21,7 +21,7 @@ from src.db.base import Base
 from src.db.session import engine, session_scope
 from src.logger import get_logger, setup_logging
 from src.models import Category, Event
-from src.pipeline.categories import CATEGORIES, normalize_category
+from src.pipeline.categories import CATEGORIES, categorize_by_title, normalize_category
 
 logger = get_logger(__name__)
 
@@ -29,6 +29,11 @@ logger = get_logger(__name__)
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="записать в БД")
+    parser.add_argument(
+        "--from-other",
+        action="store_true",
+        help="переразложить и те, что лежат в «Другом»",
+    )
     args = parser.parse_args()
 
     setup_logging()
@@ -48,20 +53,32 @@ def main() -> int:
         if created:
             print(f"Создано категорий: {created}")
 
-        events = db.scalars(select(Event).where(Event.category_id.is_(None))).all()
-        print(f"Событий без категории: {len(events)}\n")
+        query = select(Event).where(Event.category_id.is_(None))
+        if args.from_other:
+            other = by_slug.get("other")
+            if other is not None:
+                query = select(Event).where(
+                    (Event.category_id.is_(None)) | (Event.category_id == other.id)
+                )
+        events = db.scalars(query).all()
+        print(f"Событий на пересчёт: {len(events)}\n")
 
         stats: dict[str, int] = {}
+        moved = 0
         for event in events:
             # Ищем признаки и в названии, и в описании: «Кинопоказ» часто
             # только в описании, а заголовок — просто название фильма
             slug = normalize_category(f"{event.title} {event.description or ''}")
+            # Не распозналось по описанию — смотрим одно название
+            if slug == "other":
+                slug = categorize_by_title(event.title)
             stats[slug] = stats.get(slug, 0) + 1
 
-            if args.apply:
+            if args.apply and slug != "other":
                 category = by_slug.get(slug)
-                if category is not None:
+                if category is not None and event.category_id != category.id:
                     event.category_id = category.id
+                    moved += 1
 
         print(f"{'категория':<12}{'событий':>8}")
         print("-" * 24)
@@ -70,7 +87,7 @@ def main() -> int:
             print(f"{name:<28}{count:>8}")
 
         if args.apply:
-            print(f"\nЗаписано категорий: {len(events)}")
+            print(f"\nЗаписано категорий: {moved}")
         else:
             print("\nСухо. Записать: добавь --apply")
 

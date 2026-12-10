@@ -325,9 +325,13 @@ def store_event(
         )
     # Категория: свободный текст модели -> фиксированный slug.
     # Справочник создаём лениво при первом событии.
-    from src.pipeline.categories import normalize_category
+    from src.pipeline.categories import categorize_by_title, normalize_category
 
     slug = normalize_category(event.category)
+    # Модель часто сдаётся и пишет «другое»: «Почта Деда Мороза» для неё
+    # просто текст. По названию видно, что это детская программа.
+    if slug == "other":
+        slug = categorize_by_title(event.title)
     category_id = _category_id(db, slug)
 
     # Дата события = дата поста почти наверняка означает подмену published_at.
