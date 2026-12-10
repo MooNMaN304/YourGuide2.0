@@ -30,6 +30,7 @@ from src.pipeline.dedup import (
     title_similarity,
 )
 from src.pipeline.links import extract_ticket_url
+from src.pipeline.poster import best_poster_heuristic
 from src.schemas.extraction import ExtractedEvent
 
 logger = get_logger(__name__)
@@ -419,6 +420,9 @@ def store_event(
         # не от модели — модель придумывает адреса, а билетная ссылка должна
         # вести туда, где действительно продают.
         ticket_url=extract_ticket_url(raw_item.raw_text),
+        image_url=best_poster_heuristic(
+            (raw_item.raw_payload or {}).get("images") or []
+        ),
         confidence=event.confidence,
         # Нет даты — событие нельзя проверить по календарю, покажем человеку.
         # Подозрительная дата — тоже: вероятно, это дата публикации.
