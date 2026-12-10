@@ -17,10 +17,21 @@ from sqlalchemy import select
 
 from src.db.session import session_scope
 from src.logger import get_logger, setup_logging
-from src.models import Event
+from src.models import Event, Venue
 from src.pipeline.dedup import normalize_text
+from src.pipeline.store_event import _name_stem
 
 logger = get_logger(__name__)
+
+
+def _mismatched(db, event) -> bool:
+    """Привязка к заведению не совпадает с названием места из поста."""
+    if event.venue_id is None or not event.venue_name_raw:
+        return False
+    venue = db.get(Venue, event.venue_id)
+    if venue is None:
+        return False
+    return _name_stem(venue.name) != _name_stem(event.venue_name_raw)
 
 
 def main() -> int:
@@ -40,11 +51,16 @@ def main() -> int:
             key = (title, day, place)
             if key in seen:
                 keep = seen[key]
-                print(f"СКЛЕЙКА: {event.title[:40]!r}")
-                print(f"     в:  {keep.title[:40]!r} ({keep.venue_name_raw})")
+                # Оставляем запись, чья привязка к заведению согласуется с
+                # названием места из поста. Иначе остаётся мусор: у записи
+                # было venue_name_raw «Кафе Вобла», а venue_id — БрейнСёрф
+                # (пост от клуба БрейнСёрф, место в тексте другое).
+                if _mismatched(db, keep) and not _mismatched(db, event):
+                    keep, event = event, keep
+                    seen[key] = keep
+                print(f"  дубль: {event.title[:40]!r} -> оставляем {keep.venue_name_raw}")
                 if args.apply:
                     event.status = "REJECTED"
-                # keep более полное
                 if event.venue_id and not keep.venue_id:
                     keep.venue_id = event.venue_id
                 merged += 1
