@@ -131,7 +131,12 @@ def render_event(event: Event) -> str:
     if override and override.strip():
         return override.strip()
 
-    lines = [event.title, ""]
+    # Категория сверху: по заголовку вроде «Земля Эльзы» не понять,
+    # спектакль это или квиз, а человек решает, открывать ли пост, за секунду.
+    category = getattr(event.category, "name", None) if event.category else None
+    title_line = f"{event.title}\n<small>{category}</small>" if category else event.title
+
+    lines = [title_line, ""]
 
     when = format_when(event.starts_at, event.ends_at)
     lines.append(f"Когда: {when}")
@@ -157,8 +162,6 @@ def render_event(event: Event) -> str:
         lines.append(f"Где: {place}, {address}")
     elif place:
         lines.append(f"Где: {place}")
-    elif event.city:
-        lines.append(f"Где: {event.city}")
     elif event.city:
         lines.append(f"Где: {event.city}")
 

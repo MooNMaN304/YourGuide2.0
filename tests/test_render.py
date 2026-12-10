@@ -90,6 +90,17 @@ class TestFormatWhen:
         assert "@" not in cleaned
         assert "Выставка про город" in cleaned
 
+    def test_category_shown_under_title(self):
+        """По названию «Земля Эльзы» не понять формат — нужна категория."""
+        from src.models import Category
+
+        event = make_event(category=Category(name="Театр", slug="theatre"))
+        text = render_event(event)
+        assert "<small>Театр</small>" in text
+
+    def test_no_category_no_empty_markup(self):
+        assert "<small>" not in render_event(make_event(category=None))
+
     def test_venue_address_beats_poster_address(self):
         """Адрес заведения из справочника важнее адреса с картинки.
 

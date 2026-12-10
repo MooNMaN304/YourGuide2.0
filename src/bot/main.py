@@ -134,7 +134,7 @@ def pending_events(limit: int = QUEUE_PREVIEW) -> list[Event]:
         return list(
             db.scalars(
                 select(Event)
-                .options(selectinload(Event.venue))
+                .options(selectinload(Event.venue), selectinload(Event.category))
                 .where(
                     Event.status == EventStatus.DRAFT,
                     # Прошедшие и «без даты» в очередь не попадают: публиковать
