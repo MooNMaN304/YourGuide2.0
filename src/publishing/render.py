@@ -133,8 +133,11 @@ def render_event(event: Event) -> str:
 
     # Категория сверху: по заголовку вроде «Земля Эльзы» не понять,
     # спектакль это или квиз, а человек решает, открывать ли пост, за секунду.
+    # <small> Telegram не поддерживает — "can't parse entities: Unsupported
+    # start tag", пост не отправлялся вовсе. Существующие теги: b, i, u, s,
+    # code, pre, a. Курсив читается как уточнение и POST не ломает.
     category = getattr(event.category, "name", None) if event.category else None
-    title_line = f"{event.title}\n<small>{category}</small>" if category else event.title
+    title_line = f"{event.title}\n<i>{category}</i>" if category else event.title
 
     lines = [title_line, ""]
 

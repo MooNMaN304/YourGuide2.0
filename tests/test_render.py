@@ -96,10 +96,18 @@ class TestFormatWhen:
 
         event = make_event(category=Category(name="Театр", slug="theatre"))
         text = render_event(event)
-        assert "<small>Театр</small>" in text
+        assert "<i>Театр</i>" in text
 
     def test_no_category_no_empty_markup(self):
-        assert "<small>" not in render_event(make_event(category=None))
+        assert "<i>" not in render_event(make_event(category=None))
+
+    def test_only_tags_telegram_supports(self):
+        """Telegram не знает <small> — пост падал с «can't parse entities»."""
+        from src.models import Category
+
+        text = render_event(make_event(category=Category(name="Театр", slug="theatre")))
+        for tag in ("small", "span", "div", "p", "h1", "br"):
+            assert f"<{tag}" not in text
 
     def test_venue_address_beats_poster_address(self):
         """Адрес заведения из справочника важнее адреса с картинки.
