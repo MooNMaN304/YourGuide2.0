@@ -116,14 +116,16 @@ def format_price(event: Event) -> str | None:
     """
     note = (event.price_note or "").strip()
 
-    if event.price_min is not None and event.price_max is not None:
-        amount = (
-            f"{int(event.price_min)} ₽"
-            if event.price_min == event.price_max
-            else f"{int(event.price_min)}–{int(event.price_max)} ₽"
-        )
-    elif event.price_min is not None:
-        amount = f"от {int(event.price_min)} ₽"
+    # price_min = 0 — это «цена не найдена», а не «бесплатно». Модель ставит
+    # 0 как заглушку, и в карточке появлялось «уточняется от 0 ₽» или
+    # «цены разные 0–7000 ₽». Бесплатный вход пишется словами в price_note.
+    low = event.price_min if (event.price_min or 0) > 0 else None
+    high = event.price_max if (event.price_max or 0) > 0 else None
+
+    if low is not None and high is not None:
+        amount = f"{int(low)} ₽" if low == high else f"{int(low)}–{int(high)} ₽"
+    elif low is not None:
+        amount = f"от {int(low)} ₽"
     else:
         amount = None
 

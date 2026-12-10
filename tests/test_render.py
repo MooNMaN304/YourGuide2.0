@@ -90,6 +90,20 @@ class TestFormatWhen:
         assert "@" not in cleaned
         assert "Выставка про город" in cleaned
 
+    def test_zero_price_is_not_a_price(self):
+        """price_min=0 — заглушка модели, а не «бесплатно»."""
+        event = make_event(price_min=0, price_note="уточняется")
+        text = render_event(event)
+        assert "от 0" not in text
+        assert "0 ₽" not in text
+        assert "уточняется" in text
+
+    def test_zero_range_gives_note_only(self):
+        event = make_event(price_min=0, price_max=7000, price_note="цены разные")
+        text = render_event(event)
+        assert "0–7000" not in text
+        assert "цены разные" in text
+
     def test_note_does_not_swallow_amount(self):
         """«на входе» + 700 ₽ -> сумма показывается, а не теряется.
 
