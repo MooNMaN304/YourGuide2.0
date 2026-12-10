@@ -52,6 +52,29 @@ def _post(base: str, method: str, payload: dict, timeout: float = 30.0) -> dict:
         ) from exc
 
 
+def _post_file(base: str, method: str, path, fields: dict) -> dict:
+    """Отправить файл multipart-запросом (sendPhoto с фото с диска)."""
+    import mimetypes
+
+    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    try:
+        with path.open("rb") as handle:
+            response = httpx.post(
+                f"{base}/{method}",
+                data={k: str(v) for k, v in fields.items()},
+                files={"photo": (path.name, handle, mime)},
+                timeout=90.0,
+            )
+    except httpx.HTTPError as exc:
+        raise PublishError(f"сеть недоступна: {exc}") from exc
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise PublishError(
+            f"нечитаемый ответ Telegram: {response.status_code}"
+        ) from exc
+
+
 def publish_text(
     text: str,
     *,
@@ -72,16 +95,30 @@ def publish_text(
     base = f"https://api.telegram.org/bot{settings.BOT_TOKEN}"
 
     if image_url:
-        body = _post(
-            base,
-            "sendPhoto",
-            {
+        # Локальный файл надёжнее ссылки: Telegram не всегда забирает
+        # картинку с чужого CDN (ВК отдаёт 403 на хотлинк), и пост уходил
+        # без афиши. Отправляем файлом, если он у нас есть.
+        from src.publishing.media import local_path
+
+        local = local_path(image_url)
+        if local is not None:
+            body = _post_file(base, "sendPhoto", local, {
                 "chat_id": channel,
-                "photo": image_url,
                 "caption": _shorten_caption(text),
                 "parse_mode": "HTML",
-            },
-        )
+            })
+        else:
+            body = _post(
+                base,
+                "sendPhoto",
+                {
+                    "chat_id": channel,
+                    "photo": image_url,
+                    "caption": _shorten_caption(text),
+                    "parse_mode": "HTML",
+                },
+                timeout=60.0,
+            )
         if not body.get("ok"):
             # Хотлинк с ВК умирает: Telegram может не забрать картинку.
             # Это не повод не опубликовать событие.
