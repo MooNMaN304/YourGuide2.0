@@ -18,11 +18,18 @@ from datetime import datetime
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
@@ -107,6 +114,7 @@ def decision_keyboard(event_id: str) -> InlineKeyboardMarkup:
             # Ссылка на источник есть в самом тексте поста — прятать её за
             # кнопкой незачем: человеку нужно видеть, откуда афиша, сразу.
             [
+                InlineKeyboardButton(text="👁 Как в канале", callback_data=f"prev:{event_id}"),
                 InlineKeyboardButton(text="✏️ Правка", callback_data=f"edit:{event_id}"),
             ],
         ]
@@ -642,6 +650,67 @@ def _parse_event_id(data: str | None) -> uuid.UUID | None:
         return uuid.UUID(value)
     except (ValueError, TypeError):
         return None
+
+
+@dp.callback_query(F.data.startswith("prev:"))
+async def on_preview(callback: CallbackQuery) -> None:
+    """Показать пост ровно так, как он уйдёт в канал — с картинкой.
+
+    В карточке очереди картинки не видно и текст подрезан лимитом
+    Telegram. Здесь отправляем то же самое, что получит подписчик:
+    фото с подписью, обрезанной до 1024 знаков, как в публикации.
+    """
+    event_id = _parse_event_id(callback.data)
+    if event_id is None:
+        await callback.answer("Кнопка устарела — откройте /queue заново", show_alert=True)
+        return
+    await callback.answer()
+
+    from src.publishing.media import local_path
+    from src.publishing.tg import CAPTION_LIMIT, _shorten_caption
+
+    with session_scope() as db:
+        event = db.get(Event, event_id)
+        if event is None:
+            await callback.message.answer("Событие не найдено")
+            return
+        text = render_event(event)
+        image_url = event.image_url
+        title = event.title
+
+    caption = _shorten_caption(text)
+    note = ""
+    if len(text) > CAPTION_LIMIT:
+        note = (
+            f"\n\n<i>Подпись обрезана до {CAPTION_LIMIT} символов — "
+            f"в посте {len(text)}, при публикации с фото останется "
+            f"{len(caption)}.</i>"
+        )
+
+    local = local_path(image_url) if image_url else None
+    try:
+        if local is not None:
+            await bot_for(callback.message.chat.id).send_photo(
+                callback.message.chat.id, FSInputFile(str(local)), caption=caption
+            )
+        elif image_url:
+            await bot_for(callback.message.chat.id).send_photo(
+                callback.message.chat.id, image_url, caption=caption
+            )
+        else:
+            await bot_for(callback.message.chat.id).send_message(
+                callback.message.chat.id, caption
+            )
+    except TelegramBadRequest as exc:
+        # У ВК хотлинки умирают: показываем хотя бы текст
+        logger.warning("Предпросмотр %r без картинки: %s", title[:40], exc)
+        await bot_for(callback.message.chat.id).send_message(
+            callback.message.chat.id,
+            f"{caption}\n\n<i>Картинка недоступна — в канале её не будет.</i>",
+        )
+
+    if note:
+        await callback.message.answer(note, parse_mode=ParseMode.HTML)
 
 
 @dp.callback_query(F.data.startswith("pub:"))
