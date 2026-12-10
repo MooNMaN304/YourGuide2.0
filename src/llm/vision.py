@@ -35,8 +35,10 @@ PROMPT = (
     "На картинке афиша мероприятия. Верни JSON: "
     "is_poster (true, если это афиша события с датой), "
     "title (название события), "
-    "starts_at (дата и время начала в ISO 8601, год 2026 или 2027; "
-    "если время не указано — 00:00), "
+    "starts_at (дата и время начала в ISO 8601. Сегодня 10 декабря 2026 — "
+    "год определяй по этому: если на афише месяц ещё впереди, это 2026, "
+    "если уже прошёл (январь-май) — 2027. НЕ ставь прошедшую дату: "
+    "афиша с прошедшей датой не вывешивается. Если время не указано — 00:00), "
     "ends_at (дата конца, если указан период), "
     "venue_name (место), address (адрес), "
     "price_min (число, если указана цена). "
@@ -61,6 +63,19 @@ class PosterReading(BaseModel):
 class VisionResult:
     reading: PosterReading
     cost_usd: float
+
+
+def _plausible(moment: datetime | None) -> bool:
+    """Дата не в прошлом — иначе модель прочитала чужую/старую афишу.
+
+    Проверено: «ВЕРЕСК» с летнего фестиваля модель прочитала как 11 июня
+    2026 — событие, которое давно прошло. Прошедшая афиша в ленте хуже,
+    чем событие без даты.
+    """
+    if moment is None:
+        return False
+    now = datetime.now(moment.tzinfo) if moment.tzinfo else datetime.now()
+    return moment >= now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _compress(image_bytes: bytes, size: int = VISION_IMAGE_SIZE) -> bytes:
@@ -138,6 +153,12 @@ def read_poster(image_url: str, *, timeout: float = 60) -> VisionResult | None:
         return None
 
     cost = float(body.get("usage", {}).get("cost") or 0.0)
+    if reading.is_poster and reading.starts_at is not None:
+        if not _plausible(reading.starts_at):
+            logger.info(
+                "Афиша с прошедшей датой (%s) — не берём", reading.starts_at
+            )
+            reading = reading.model_copy(update={"is_poster": False})
     return VisionResult(reading=reading, cost_usd=cost)
 
 
