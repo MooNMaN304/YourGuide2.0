@@ -441,45 +441,71 @@ def week_text(events: list[Event]) -> str:
     return "\n".join(blocks)
 
 
-def events_without_date(limit: int = 20) -> list[Event]:
-    """События, где дату не из чего взять.
+def events_without_date(limit: int = 20) -> list[tuple[Event, str]]:
+    """События без даты с причиной: реклама, идёт сейчас, не событие.
 
-    Афиша на картинке — текст поста даты не содержит. Такие не попадают
-    в ленту (там нужна дата), но и терять их нельзя: человек открывает
-    «Без даты» и решает — уточнить по ссылке или скипнуть.
+    Дату взять неоткуда, но причины разные: «идёт сейчас» можно публиковать
+    с пометкой, а рекламный пост и мусор — только скипать.
     """
+    from src.pipeline.no_date import NoDateKind, classify
+
     with session_scope() as db:
-        return list(
-            db.scalars(
-                select(Event)
-                .options(selectinload(Event.venue), selectinload(Event.category))
-                .where(Event.status == EventStatus.DRAFT, Event.starts_at.is_(None))
-                .order_by(Event.created_at.desc())
-                .limit(limit)
-            ).all()
-        )
+        events = db.scalars(
+            select(Event)
+            .options(selectinload(Event.venue), selectinload(Event.category))
+            .where(Event.status == EventStatus.DRAFT, Event.starts_at.is_(None))
+            .order_by(Event.created_at.desc())
+            .limit(limit)
+        ).all()
+        result: list[tuple[Event, str]] = []
+        for event in events:
+            text = _post_text(db, event)
+            kind = classify(text, has_venue=bool(event.venue_name_raw))
+            result.append((event, kind.value))
+        return result
 
 
-def without_date_text(events: list[Event]) -> str:
+def _post_text(db, event: Event) -> str:
+    """Текст поста, из которого пришло событие."""
+    from src.models import EventSource, RawItem
+
+    link = db.scalar(select(EventSource).where(EventSource.event_id == event.id))
+    raw = db.get(RawItem, link.raw_item_id) if link else None
+    return (raw.raw_text or "") if raw else ""
+
+
+#: Как объяснить человеку причину, по которой у события нет даты.
+_NO_DATE_LABELS = {
+    "ongoing": "идёт сейчас",
+    "advertising": "реклама, не анонс",
+    "not_event": "даты в посте нет",
+}
+
+
+def without_date_text(events: list[tuple[Event, str]]) -> str:
     if not events:
         return "<b>Без даты</b>\n\nТаких событий нет."
+    ongoing = [pair for pair in events if pair[1] == "ongoing"]
     blocks = [
         "<b>Без даты</b>",
         "",
-        "Дата есть только на картинке-афише, в тексте поста её нет."
-        " Открой событие и проверь источник.",
+        f"Всего: {len(events)} · идёт сейчас: {len(ongoing)}",
         "",
     ]
-    for number, event in enumerate(events, 1):
+    for number, (event, kind) in enumerate(events, 1):
         venue = event.venue.name if event.venue is not None else event.venue_name_raw
+        label = _NO_DATE_LABELS.get(kind, kind)
         blocks.append(f"<b>{number}.</b> {_escape(event.title)}")
+        line = f"   <i>{label}</i>"
         if venue:
-            blocks.append(f"   {_escape(venue)}")
+            line += f" · {_escape(venue)}"
+        blocks.append(line)
         blocks.append("")
+    blocks.append("«Идёт сейчас» можно публиковать без даты — открытие уже было.")
     return "\n".join(blocks).strip()
 
 
-def without_date_keyboard(events: list[Event]) -> InlineKeyboardMarkup:
+def without_date_keyboard(events: list[tuple[Event, str]]) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
@@ -487,7 +513,7 @@ def without_date_keyboard(events: list[Event]) -> InlineKeyboardMarkup:
                 callback_data=f"ev:{e.id}",
             )
         ]
-        for i, e in enumerate(events, 1)
+        for i, (e, _kind) in enumerate(events, 1)
     ]
     rows.append([InlineKeyboardButton(text="На главную", callback_data="home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

@@ -43,6 +43,8 @@ _AD_PATTERNS = (
     r"изменение даты",
     r"перенос",
     r"купи(ть)? билет",
+    r"продаж\w* билет",
+    r"билеты?\s*(по|от|за)\s*\d",
 )
 
 #: Событие уже идёт — дата открытия не нужна, важен факт «работает».
@@ -53,6 +55,7 @@ _ONGOING_PATTERNS = (
     r"работ(ает|ают) (ежедневно|до)",
     r"открыл(ась|ся|ась|ся)",
     r"работает выставка",
+    r"заработал[аи]?",
     r"до \d{1,2} (января|февраля|марта|декабря)",
     r"ежедневно",
 )
@@ -71,18 +74,19 @@ def classify(text: str, *, has_venue: bool = True) -> NoDateKind:
     """К какому типу отнести событие, которому не нашли дату."""
     lower = (text or "").casefold()
 
+    # Реклама проверяется первой: «открыта продажа билетов» — не то же,
+    # что «открылась выставка». Иначе ВЕРЕСК с продажей билетов на лето
+    # попадал в «идёт сейчас».
+    # Один явный признак продажи («продажа билетов», «промокод», «sold out»)
+    # уже достаточен: анонс события так не пишут.
+    ad_hits = sum(1 for p in _AD_PATTERNS if re.search(p, lower))
+    if ad_hits >= 1:
+        return NoDateKind.ADVERTISING
+
     # «Открылась», «принимает посетителей» — событие идёт прямо сейчас
     for pattern in _ONGOING_PATTERNS:
         if re.search(pattern, lower):
             return NoDateKind.ONGOING
-
-    # Реклама: продажа, скидки, столы. Смотрим, есть ли при этом вообще
-    # признаки события — иначе это просто рекламный пост.
-    ad_hits = sum(1 for p in _AD_PATTERNS if re.search(p, lower))
-    if ad_hits >= 1 and not has_venue:
-        return NoDateKind.ADVERTISING
-    if ad_hits >= 2:
-        return NoDateKind.ADVERTISING
 
     return NoDateKind.NOT_EVENT
 
