@@ -14,6 +14,24 @@ class TestIsAdvertisement:
         )
         assert is_advertisement(text) is True
 
+    def test_corporate_word_alone_is_not_advertisement(self):
+        """Слово «корпоратив» в дайджесте не делает весь пост рекламой."""
+        text = (
+            "ДЕКАБРЬ БУДЕТ ОГНЕННЫМ! ВАШ ПЛАН НА ПОСЛЕДНИЙ МЕСЯЦ ГОДА!\n"
+            "1 ДЕКАБРЯ 19:00 — КЛАССИЧЕСКИЙ КВИЗ, КАФЕ «ВОБЛА», 500 руб.\n"
+            "📍 РЕСТОРАН «РЕСПУБЛИКА» — отмечайте корпоратив с нами! "
+            "Уникальный формат, где игра и праздник идут рядом."
+        )
+        assert is_advertisement(text) is False
+
+    def test_orphanage_phone_is_not_advertisement(self):
+        """Справочный телефон детской программы — не продажа."""
+        text = (
+            "Приглашаем на праздничную программу для детей в археологической "
+            "резиденции Деда Мороза. Запись по телефону 8 (4742) 22-33-44"
+        )
+        assert is_advertisement(text) is False
+
     def test_free_tables_is_advertisement(self):
         text = "11 и 18 декабря появились свободные места на новогодние корпоративы"
         assert is_advertisement(text) is True
