@@ -19,6 +19,16 @@ from src.pipeline.store_event import _mentions
 logger = get_logger(__name__)
 
 
+def _first_title_word(title: str) -> str:
+    """Первое значимое слово названия — по нему ищем упоминание в посте."""
+    from src.pipeline.dedup import normalize_text
+
+    for word in normalize_text(title).split():
+        if len(word) > 4:
+            return word
+    return title.split()[0] if title.split() else ""
+
+
 def main() -> int:
     setup_logging()
     Base.metadata.create_all(engine)
@@ -50,7 +60,18 @@ def main() -> int:
             if not candidates:
                 continue
 
-            best = max(candidates, key=lambda r: len(r.raw_text or ""))
+            # Лучший источник — тот, где событие упомянуто в ПЕРВОЙ трети
+            # поста: пост, посвящённый событию, а не длинный дайджест, где
+            # оно идёт одной строкой среди десятка других. «Земля Эльзы»:
+            # афиша театра на 4 дня (1011 знаков, событие в середине) хуже
+            # собственного поста спектакля (414 знаков, событие с первых слов).
+            def rank(raw: RawItem, title: str = event.title) -> tuple[int, int]:
+                text = raw.raw_text or ""
+                position = text.casefold().find(_first_title_word(title).casefold())
+                early = 1 if 0 <= position < len(text) // 3 else 0
+                return (early, -len(text))
+
+            best = max(candidates, key=rank)
             new_url = (best.raw_payload or {}).get("url")
             if not new_url or new_url == event.source_url:
                 continue
