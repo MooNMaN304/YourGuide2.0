@@ -90,6 +90,28 @@ class TestFormatWhen:
         assert "@" not in cleaned
         assert "Выставка про город" in cleaned
 
+    def test_venue_address_beats_poster_address(self):
+        """Адрес заведения из справочника важнее адреса с картинки.
+
+        Живой случай: vision прочитал с афиши «Октябрьская, 18» вместо
+        «Осипенко, 18» — а справочник знает верный адрес.
+        """
+        from src.models import Venue
+
+        venue = Venue(name="Дом музыки", city="Липецк", address="ул. П. Осипенко, 18")
+        event = make_event(
+            venue=venue,
+            venue_address_raw="г. Липецк, ул. Октябрьская, 18",
+        )
+        text = render_event(event)
+        assert "Осипенко" in text
+        assert "Октябрьская" not in text
+
+    def test_poster_address_used_when_venue_unknown(self):
+        """Заведения нет в справочнике — показываем адрес из поста."""
+        event = make_event(venue=None, venue_address_raw="Заводская площадь, 9")
+        assert "Заводская площадь, 9" in render_event(event)
+
     def test_multi_day_no_start_time(self):
         """Три дня — без времени начала: «10–12 декабря», а не «10 декабря, 19:00».
 

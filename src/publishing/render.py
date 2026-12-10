@@ -136,16 +136,23 @@ def render_event(event: Event) -> str:
     when = format_when(event.starts_at, event.ends_at)
     lines.append(f"Когда: {when}")
 
-    # Адрес из поста точнее справочника: там сказано, куда идти именно сейчас
-    # («Прачечная, Заводская площадь, 9, 3 этаж»). Адрес заведения — запасной.
+    # Заведение найдено в справочнике — его адрес проверен человеком.
+    # Адрес «из поста» может прийти с картинки и оказаться опечаткой
+    # распознавания: у симфонического оркестра vision прочитал
+    # «Октябрьская, 18» вместо «Осипенко, 18». Поэтому справочник главнее,
+    # а адрес из поста — только когда заведения нет.
     place = (
         event.venue.name
         if event.venue is not None
         else event.venue_name_raw
     )
-    address = event.venue_address_raw or (
-        event.venue.address if event.venue is not None else None
-    )
+    if event.venue is not None and event.venue.address:
+        address = event.venue.address
+    else:
+        address = event.venue_address_raw
+    # Заведения нет, но адрес известен — показываем адрес как место
+    if not place and address:
+        place, address = address, None
     if place and address:
         lines.append(f"Где: {place}, {address}")
     elif place:
