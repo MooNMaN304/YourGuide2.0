@@ -90,6 +90,28 @@ class TestFormatWhen:
         assert "@" not in cleaned
         assert "Выставка про город" in cleaned
 
+    def test_note_does_not_swallow_amount(self):
+        """«на входе» + 700 ₽ -> сумма показывается, а не теряется.
+
+        Живой случай: модель пишет price_note='на входе' и price_min=700,
+        и в карточке стояло «Цена: на входе» без числа.
+        """
+        event = make_event(price_min=700, price_note="на входе")
+        assert "700" in render_event(event)
+
+    def test_amount_without_note(self):
+        assert "700 ₽" in render_event(make_event(price_min=700))
+
+    def test_free_entry_note_stays(self):
+        event = make_event(price_note="вход свободный")
+        assert "вход свободный" in render_event(event)
+
+    def test_note_with_number_kept_as_is(self):
+        """«500 ₽ с человека» — заметка уже содержит сумму."""
+        event = make_event(price_note="500 ₽ с человека")
+        assert "500 ₽ с человека" in render_event(event)
+        assert "от 700" not in render_event(make_event(price_min=700, price_note="500 ₽ с человека"))
+
     def test_category_shown_under_title(self):
         """По названию «Земля Эльзы» не понять формат — нужна категория."""
         from src.models import Category

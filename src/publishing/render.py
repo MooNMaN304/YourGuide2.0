@@ -108,16 +108,37 @@ def format_when(starts_at: datetime | None, ends_at: datetime | None = None) -> 
 
 
 def format_price(event: Event) -> str | None:
-    """'от 1200 ₽', '1200–2500 ₽', 'вход свободный'."""
-    if event.price_note:
-        return event.price_note
+    """'от 1200 ₽', '1200–2500 ₽', 'на входе 700 ₽', 'вход свободный'.
+
+    Сумма главнее заметки: модель пишет price_note='на входе' и price_min=700,
+    и заметка затирала число — в карточке стояло «Цена: на входе» без суммы,
+    хотя сумма известна.
+    """
+    note = (event.price_note or "").strip()
+
     if event.price_min is not None and event.price_max is not None:
-        if event.price_min == event.price_max:
-            return f"{int(event.price_min)} ₽"
-        return f"{int(event.price_min)}–{int(event.price_max)} ₽"
-    if event.price_min is not None:
-        return f"от {int(event.price_min)} ₽"
-    return None
+        amount = (
+            f"{int(event.price_min)} ₽"
+            if event.price_min == event.price_max
+            else f"{int(event.price_min)}–{int(event.price_max)} ₽"
+        )
+    elif event.price_min is not None:
+        amount = f"от {int(event.price_min)} ₽"
+    else:
+        amount = None
+
+    if amount is None:
+        return note or None
+
+    # Заметка, которая уже содержит сумму или говорит о бесплатном входе,
+    # не требует добавки: «вход свободный», «500 ₽ с человека».
+    if not note:
+        return amount
+    if any(ch.isdigit() for ch in note):
+        return note
+    if "свобод" in note.casefold() or "бесплат" in note.casefold():
+        return note
+    return f"{note} {amount}"
 
 
 def render_event(event: Event) -> str:
