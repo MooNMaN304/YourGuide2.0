@@ -90,6 +90,13 @@ class TestFormatWhen:
         assert "@" not in cleaned
         assert "Выставка про город" in cleaned
 
+    def test_vague_note_yields_to_amount(self):
+        """«уточняется» + 600 ₽ — сумма конкретнее, заметка лишняя."""
+        event = make_event(price_min=600, price_note="уточняется")
+        text = render_event(event)
+        assert "600" in text
+        assert "уточняется" not in text
+
     def test_zero_price_is_not_a_price(self):
         """price_min=0 — заглушка модели, а не «бесплатно»."""
         event = make_event(price_min=0, price_note="уточняется")

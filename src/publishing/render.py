@@ -138,8 +138,13 @@ def format_price(event: Event) -> str | None:
         return amount
     if any(ch.isdigit() for ch in note):
         return note
-    if "свобод" in note.casefold() or "бесплат" in note.casefold():
+    lower = note.casefold()
+    if "свобод" in lower or "бесплат" in lower:
         return note
+    # «уточняется 600 ₽» — заметка говорит, что цена неизвестна, а число
+    # есть: сумма конкретнее, оставляем её одну.
+    if "уточня" in lower:
+        return amount
     return f"{note} {amount}"
 
 
