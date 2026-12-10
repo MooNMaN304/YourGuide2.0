@@ -300,6 +300,16 @@ def store_event(
         _link(db, similar, raw_item)
         if event.confidence > similar.confidence:
             similar.confidence = event.confidence
+        # Ссылка на источник: если новый пост действительно описывает это
+        # событие, вести должно туда. Живой случай: мастер-классу приклеились
+        # 4 поста паблика Буксир, source_url достался от поста про выставку —
+        # кнопка «источник» открывала выставку вместо мастер-класса.
+        new_url = (raw_item.raw_payload or {}).get("url")
+        if new_url and _mentions(similar.title, raw_item.raw_text):
+            similar.source_url = new_url
+            ticket = extract_ticket_url(raw_item.raw_text)
+            if ticket:
+                similar.ticket_url = ticket
         # Новый пост может рассказать больше, чем тот, из которого событие
         # создано: у «Автографа вечности» в описании были итоги розыгрыша,
         # а настоящий анонс («Любовь поэта») приклеился и его данные
@@ -429,6 +439,26 @@ def store_event(
     db.flush()
     _link(db, created, raw_item)
     return created, True
+
+
+def _mentions(title: str, text: str) -> bool:
+    """Название события действительно встречается в тексте поста.
+
+    Нужно, чтобы ссылка «источник» не открывала чужой пост: мастер-классу
+    приклеился пост про выставку, и кнопка вела на выставку.
+    """
+    if not title or not text:
+        return False
+    from src.pipeline.dedup import normalize_text
+
+    haystack = normalize_text(text)
+    # От названия берём значимые слова: «Мастер-класс „Подпольная типография“»
+    # -> «мастер класс подпольная типография»
+    words = [w for w in normalize_text(title).split() if len(w) > 4]
+    if not words:
+        return False
+    hits = sum(1 for word in words if word in haystack)
+    return hits * 2 >= len(words)
 
 
 def _link(db: Session, event: Event, raw_item: RawItem) -> None:
