@@ -29,6 +29,7 @@ from src.pipeline.dedup import (
     starts_at_is_suspicious,
     title_similarity,
 )
+from src.pipeline.links import extract_ticket_url
 from src.schemas.extraction import ExtractedEvent
 
 logger = get_logger(__name__)
@@ -384,6 +385,10 @@ def store_event(
         source_url=(raw_item.raw_payload.get("url") if raw_item.raw_payload else None)
         or source_url
         or event.source_url,
+        # Ссылка на билеты/регистрацию: «билеты здесь: vk.cc/...». Из поста,
+        # не от модели — модель придумывает адреса, а билетная ссылка должна
+        # вести туда, где действительно продают.
+        ticket_url=extract_ticket_url(raw_item.raw_text),
         confidence=event.confidence,
         # Нет даты — событие нельзя проверить по календарю, покажем человеку.
         # Подозрительная дата — тоже: вероятно, это дата публикации.

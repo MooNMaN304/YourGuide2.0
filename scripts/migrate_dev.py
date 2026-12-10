@@ -67,6 +67,7 @@ def main() -> int:
     # ── Название заведения от модели (даже если его нет в справочнике) ──
     add_column_if_missing("event", "venue_name_raw", "VARCHAR(300)")
     add_column_if_missing("event", "venue_address_raw", "VARCHAR(300)")
+    add_column_if_missing("event", "ticket_url", "VARCHAR(1000)")
     add_column_if_missing("event", "venue_unlisted", "BOOLEAN NOT NULL DEFAULT 0")
     add_column_if_missing("event", "is_long", "BOOLEAN NOT NULL DEFAULT 0")
     create_index("CREATE INDEX IF NOT EXISTS ix_event_is_long ON event (is_long)")

@@ -68,6 +68,9 @@ class Event(Base, TimestampMixin):
     price_note: Mapped[str | None] = mapped_column(String(255))
 
     source_url: Mapped[str | None] = mapped_column(String(1000))
+    #: Где купить билет или записаться. В посте про концерт это полезнее
+    #: ссылки на группу: человек хочет билет, а не перечитать пост.
+    ticket_url: Mapped[str | None] = mapped_column(String(1000))
     image_url: Mapped[str | None] = mapped_column(String(1000))
 
     # ── Управление доверием ───────────────────────────────────

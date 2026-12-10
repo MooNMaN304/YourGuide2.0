@@ -25,6 +25,7 @@ from src.health.tracker import record_failure, record_success
 from src.llm.client import LLMClient, LLMError
 from src.logger import get_logger, setup_logging
 from src.models import RawItem, RawItemStatus, Source, SourceActivity, SourceKind, Venue
+from src.pipeline.advertisement import is_advertisement
 from src.pipeline.dedup import titles_similar
 from src.pipeline.extract import extract_with_fallback, known_venue_names
 from src.pipeline.prefilter import prefilter
@@ -163,6 +164,15 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         if not rule.keep:
             item.status = RawItemStatus.SKIPPED
             item.error = f"правила: {rule.reason}"
+            stats["skipped"] += 1
+            continue
+
+        # Реклама услуги: «осталось несколько мест», «резерв: телефон»,
+        # «корпоративы». Дата в таком посте есть, но это продажа, а не
+        # афиша — человек ищет «куда сходить», а не «что заказать».
+        if is_advertisement(item.raw_text):
+            item.status = RawItemStatus.SKIPPED
+            item.error = "правила: реклама услуги"
             stats["skipped"] += 1
             continue
 

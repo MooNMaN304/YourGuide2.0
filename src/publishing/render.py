@@ -200,6 +200,12 @@ def render_event(event: Event) -> str:
     if price:
         lines.append(f"Цена: {price}")
 
+    # Билеты и регистрация — прямо в шапке, до описания: человек решает
+    # «пойду или нет» по дате, месту и цене, и сразу ищет, где взять билет.
+    ticket_url = getattr(event, "ticket_url", None)
+    if ticket_url:
+        lines.append(f"Билеты: {ticket_url}")
+
     description = clean_description(event.description)
     if description:
         lines.append("")
