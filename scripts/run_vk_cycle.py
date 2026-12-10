@@ -220,7 +220,10 @@ def process_source(db, source: Source, client: LLMClient, limit: int) -> dict:
         needs_vision = [e for e in result.events if e.starts_at is None]
         if needs_vision and (item.raw_payload or {}).get("images"):
             reading, vision_cost = _read_poster_date(item)
-            stats["cost"] += vision_cost
+            # stats["cost"] — Decimal (деньги), cost_usd из vision — float.
+            # Складывать нельзя: Decimal + float -> TypeError, и прогон падал
+            # целиком уже после того, как события созданы.
+            stats["cost"] += Decimal(str(vision_cost))
             if reading is not None:
                 # Дату с афиши ставим всем «бездатым» этой серии: если пост
                 # описывает серию, афиша относится к первому событию.
